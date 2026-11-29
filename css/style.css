@@ -709,6 +709,21 @@ button:focus-visible {
   transition: background 0.08s, border-color 0.08s, transform 0.08s;
 }
 
+/* 아이콘·글자는 장식: 터치/롱프레스 대상이 항상 버튼 자신이 되도록 (SVG 자식이 대상이 되면 WebKit 의 선택·콜아웃 판정이 자식 기준으로 갈림) */
+.touch-btn > * {
+  pointer-events: none;
+}
+
+/* 버튼 사이 틈·여백에 엄지가 닿아도 확대/선택/콜아웃이 시작되지 않도록 컨트롤 묶음 전체와 '플레이 중' 화면에만 적용.
+   (메뉴·설정 오버레이가 뜨는 상태에서는 적용되지 않아 스크롤/슬라이더 조작은 그대로) */
+.touch-controls,
+body[data-state="playing"] .app {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
 .touch-btn.fire {
   color: #fff;
   background: linear-gradient(180deg, rgba(255, 60, 172, 0.3), rgba(255, 60, 172, 0.14));

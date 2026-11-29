@@ -137,7 +137,10 @@
     touchHeld.left = touchHeld.right = touchHeld.fire = false;
     game.input.pointerX = null;
     dragPointerId = null;
-    document.querySelectorAll('.touch-btn.active').forEach((b) => b.classList.remove('active'));
+    document.querySelectorAll('.touch-btn').forEach((b) => {
+      b.classList.remove('active');
+      b.dispatchEvent(new Event('releaseinput'));
+    });
     syncInput();
   }
 
@@ -236,6 +239,8 @@
 
   document.querySelectorAll('.touch-btn').forEach((btn) => {
     const action = btn.dataset.action;
+    // 이 버튼을 누르고 있는 포인터들 (한 버튼을 두 손가락이 눌러도 마지막 손가락을 뗄 때까지 유지)
+    const downPointers = new Set();
     const press = (e) => {
       e.preventDefault();
       enableTouchMode(e);
@@ -247,6 +252,7 @@
           /* 무시 */
         }
       }
+      downPointers.add(e.pointerId);
       touchHeld[action] = true;
       btn.classList.add('active');
       syncInput();
@@ -254,7 +260,9 @@
         if (action === 'fire' && performance.now() - stateChangedAt > START_GUARD_MS) startGame();
       }
     };
-    const release = () => {
+    const release = (e) => {
+      downPointers.delete(e.pointerId);
+      if (downPointers.size > 0) return;
       touchHeld[action] = false;
       btn.classList.remove('active');
       syncInput();
@@ -263,7 +271,16 @@
     btn.addEventListener('pointerup', release);
     btn.addEventListener('pointercancel', release);
     btn.addEventListener('lostpointercapture', release);
+    btn.addEventListener('releaseinput', () => downPointers.clear());
     btn.addEventListener('contextmenu', (e) => e.preventDefault());
+    // iOS Safari: pointerdown 의 preventDefault 는 롱프레스 콜아웃/선택 루페/더블탭 확대 같은 터치 기본 동작을 막지 못하므로,
+    // 조작 버튼에서만 레거시 touchstart 를 취소한다 (touchend 는 그대로 전달되어 오디오 unlock 등 사용자 활성화 유지).
+    btn.addEventListener('touchstart', (e) => {
+      if (e.cancelable) e.preventDefault();
+    }, { passive: false });
+    btn.addEventListener('touchend', () => audio.unlock(), { passive: true });
+    btn.addEventListener('selectstart', (e) => e.preventDefault());
+    btn.addEventListener('dragstart', (e) => e.preventDefault());
     // 키보드/스크린리더의 click 은 무시 (누르고 있기 동작이므로)
     btn.addEventListener('click', (e) => e.preventDefault());
   });
