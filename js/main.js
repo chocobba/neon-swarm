@@ -8,6 +8,7 @@
   const L = window.NeonLogic;
   const { Game } = window.NeonGame;
   const { SoundFX } = window.NeonAudio;
+  const M = window.NeonMusic;
   const { buildSprites } = window.NeonSprites;
 
   const $ = (id) => document.getElementById(id);
@@ -28,6 +29,8 @@
   const muteSwitch = $('btn-mute-setting');
   const bgmRange = $('rng-bgm');
   const sfxRange = $('rng-sfx');
+  const bgmStatusEl = $('bgm-status');
+  const audioHintEl = $('audio-hint');
 
   const MUTE_KEY = 'neonSwarm.muted';
   const START_GUARD_MS = 700; // 게임 오버 직후 연사 키로 바로 재시작되는 것을 방지
@@ -230,7 +233,10 @@
       game.pause();
       audio.suspend(); // 숨겨진 탭에서는 음악 스케줄러와 오디오 시계를 멈춤 (돌아와서 입력하면 재개)
     }
+    renderAudioStatus();
   });
+  // 뒤로가기 캐시(bfcache)에서 복원되면 오디오가 멈춘 채일 수 있으므로 상태 표시만 갱신 (재개는 다음 제스처에서)
+  window.addEventListener('pageshow', () => renderAudioStatus());
 
   // 터치 버튼: 누르고 있는 동안 동작 (멀티 터치 지원)
   function enableTouchMode(e) {
@@ -322,6 +328,10 @@
   canvas.addEventListener('lostpointercapture', endDrag);
 
   document.addEventListener('pointerdown', () => audio.unlock(), { passive: true });
+  // iOS Safari 는 pointerdown 이 아니라 touchend/click 을 오디오 재개를 허용하는 사용자 제스처로 본다.
+  // 어느 화면에서든(계속하기·캔버스 탭 등) 이 제스처로 한 번씩 재개를 시도한다 (타이머 재시도 없음).
+  document.addEventListener('touchend', () => audio.unlock(), { passive: true, capture: true });
+  document.addEventListener('click', () => audio.unlock(), { capture: true });
 
   // ── 버튼 ──
   function startGame() {
@@ -341,6 +351,7 @@
     } catch (e) {
       /* 무시 */
     }
+    renderAudioStatus();
     announce(muted ? '소리를 껐습니다' : '소리를 켰습니다');
   }
 
@@ -358,14 +369,39 @@
     $('out-sfx').textContent = sfxRange.value + '%';
     muteSwitch.setAttribute('aria-checked', String(audio.muted));
     muteSwitch.firstElementChild.textContent = audio.muted ? '켜짐' : '꺼짐';
+    renderAudioStatus();
   }
+
+  /** 켜짐 스위치와 실제 재생 가능 여부를 구별해 보여준다 ('재생 중'은 컨텍스트 running + 스케줄러 동작일 때만) */
+  function currentBgmStatus(gameState) {
+    const a = audio.status();
+    return M.bgmStatus({
+      enabled: music.enabled,
+      volume: music.volume,
+      globalMuted: audio.muted,
+      gameState: gameState || game.state,
+      ctxState: a.ctxState,
+      running: a.musicRunning,
+      supported: a.supported,
+    });
+  }
+
+  function renderAudioStatus() {
+    bgmStatusEl.textContent = currentBgmStatus().text;
+    // 일시정지 화면: 플레이 중이었다면 소리가 막혀 있을 상태인지 알려 준다 (계속하기 버튼이 제스처가 됨)
+    audioHintEl.hidden = !(game.state === 'paused' && currentBgmStatus('playing').blocked);
+  }
+
+  audio.onchange = renderAudioStatus;
 
   function setBgmOn(on) {
     audioSettings.set({ bgmOn: !!on });
     music.setEnabled(!!on);
     audio.unlock();
     renderSettings();
-    announce(on ? '배경음악을 켰습니다' : '배경음악을 껐습니다');
+    const st = currentBgmStatus();
+    const why = on && st.code !== 'playing' && st.code !== 'starting' ? ' — ' + st.text : '';
+    announce((on ? '배경음악을 켰습니다' : '배경음악을 껐습니다') + why);
     if (game.state === 'playing') canvas.focus({ preventScroll: true });
   }
 
@@ -402,6 +438,7 @@
     const v = Number(bgmRange.value) / 100;
     audioSettings.set({ bgmVolume: v });
     music.setVolume(v);
+    renderAudioStatus();
     $('out-bgm').textContent = bgmRange.value + '%';
   });
   sfxRange.addEventListener('input', () => {
@@ -464,6 +501,7 @@
     // 배경음악은 '플레이 중'에만: 타이틀(자동 재생 없음)·일시정지·게임 오버에서는 스케줄러를 멈춤.
     if (state === 'title' || state === 'gameover') music.reset();
     music.setGamePaused(state !== 'playing');
+    renderAudioStatus();
 
     const pausable = state === 'playing' || state === 'paused';
     btnPause.disabled = !pausable;

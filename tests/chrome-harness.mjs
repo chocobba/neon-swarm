@@ -51,7 +51,7 @@ const KEYS = {
 
 /**
  * Chrome 을 띄우고 첫 페이지에 연결합니다. Chrome 이 없으면 null (호출자가 실패로 처리해야 함).
- * @param {{width?:number,height?:number,shotDir?:string}} [opts]
+ * @param {{width?:number,height?:number,shotDir?:string,realAutoplayPolicy?:boolean}} [opts]
  */
 export async function launch(opts = {}) {
   const chromePath = findChrome();
@@ -65,7 +65,8 @@ export async function launch(opts = {}) {
       '--disable-gpu',
       '--no-first-run',
       '--no-default-browser-check',
-      '--autoplay-policy=no-user-gesture-required',
+      // 기본은 자동 재생 제한 해제(결정적 테스트). opts.realAutoplayPolicy 면 사용자 제스처 정책을 그대로 둔다.
+      ...(opts.realAutoplayPolicy ? [] : ['--autoplay-policy=no-user-gesture-required']),
       '--allow-file-access-from-files',
       `--user-data-dir=${profile}`,
       '--remote-debugging-port=0',

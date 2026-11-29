@@ -614,6 +614,20 @@ button:focus-visible {
   justify-self: end;
 }
 
+.audio-status,
+.audio-hint {
+  margin: 0.2em 0 0.1em;
+  font-size: 0.82em;
+  line-height: 1.45;
+  color: var(--muted);
+  text-align: left;
+}
+
+.audio-hint {
+  text-align: center;
+  color: var(--cyan);
+}
+
 .range-out {
   min-width: 3.2em;
   text-align: right;

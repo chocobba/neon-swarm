@@ -532,6 +532,14 @@
       this.sync();
     }
 
+    /** 연결된 컨텍스트를 버린다 (컨텍스트가 closed 가 되어 새로 만들 때): 타이머·예약·옛 노드 참조를 정리 */
+    detach() {
+      this.halt(true);
+      this.ctx = null;
+      this.gain = null;
+      this.synth = null;
+    }
+
     get running() {
       return this.timerId !== null;
     }
@@ -723,6 +731,30 @@
     }
   }
 
+  // ───────────────────────── 상태 문구 ─────────────────────────
+
+  /**
+   * 설정 화면용 '배경음악 상태' 한 줄. 켜짐 스위치만 보고 "재생 중"이라 말하지 않도록, 설정 때문에 안 들리는 경우
+   * (꺼짐·전체 음소거·볼륨 0·재생 중이 아닌 화면)와 소리 장치 문제(제스처 전·중단됨)를 구별합니다.
+   * '재생 중'은 컨텍스트가 running 이고 스케줄러가 실제로 돌 때만 반환합니다.
+   * @param {{enabled:boolean, volume:number, globalMuted:boolean, gameState:string, ctxState:?string, running:boolean, supported:boolean}} s
+   * @returns {{code:string, text:string, blocked:boolean}}
+   */
+  function bgmStatus(s) {
+    const r = (code, text, blocked) => ({ code, text, blocked: !!blocked });
+    if (!s.enabled) return r('off', '배경음악이 꺼져 있습니다.');
+    if (s.globalMuted) return r('muted', '전체 음소거 중이라 배경음악과 효과음이 들리지 않습니다.');
+    if (!(s.volume > 0)) return r('volume0', '음악 볼륨이 0%라 배경음악이 들리지 않습니다.');
+    if (s.gameState !== 'playing') return r('idle', '배경음악은 게임을 플레이하는 동안 재생됩니다. (타이틀·일시정지·게임 오버에서는 쉽니다)');
+    if (!s.supported) return r('unsupported', '이 브라우저는 소리 재생(Web Audio)을 지원하지 않습니다.', true);
+    if (!s.ctxState) return r('locked', '아직 소리가 켜지지 않았습니다. 화면을 한 번 누르면 재생을 시도합니다.', true);
+    if (s.ctxState !== 'running') {
+      return r('blocked', `브라우저가 소리 출력을 멈춘 상태입니다(${s.ctxState}). 배경음악과 효과음이 함께 멈추며, 화면을 한 번 누르면 다시 시도합니다.`, true);
+    }
+    if (!s.running) return r('starting', '배경음악을 준비하고 있습니다…');
+    return r('playing', '배경음악 재생 중');
+  }
+
   // ───────────────────────── 4) 미리듣기 렌더링 ─────────────────────────
 
   /**
@@ -808,6 +840,7 @@
     pulseCoefficients,
     Synth,
     MusicManager,
+    bgmStatus,
     MAX_VOICES,
     BGM_TRIM,
     LOOKAHEAD,

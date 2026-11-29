@@ -136,42 +136,114 @@
       this.muted = false;
       this.sfxVolume = typeof st.sfxVolume === 'number' ? st.sfxVolume : 1;
       this.lastPlayed = Object.create(null);
+      this.onchange = null;
+      this.resumeAttempts = 0;
+      this.resumeFailures = 0;
       this.music = new Music.MusicManager({
         enabled: st.bgmOn !== false,
         volume: typeof st.bgmVolume === 'number' ? st.bgmVolume : 0.2,
       });
     }
 
-    /** 첫 사용자 제스처에서 호출: AudioContext 생성/재개 */
+    /**
+     * 사용자 제스처에서 호출: AudioContext 생성/재개.
+     * 효과음과 배경음악은 같은 컨텍스트가 'running' 일 때만 소리가 나므로, running 이 아닌 모든 상태
+     * ('suspended' 뿐 아니라 Safari 의 'interrupted')에서 제스처마다 한 번 resume() 을 시도한다.
+     * 타이머로 몰래 재시도하지 않는다 (iOS 는 제스처 밖의 resume 을 허용하지 않을 수 있음).
+     * closed 가 된 컨텍스트는 더 쓸 수 없으므로 새로 만들어 같은 설정으로 다시 연결한다.
+     */
     unlock() {
-      if (!this.ctx) {
-        const AC = root.AudioContext || root.webkitAudioContext;
-        if (!AC) return;
-        try {
-          this.ctx = new AC();
-        } catch (e) {
-          return;
-        }
-        this.master = this.ctx.createGain();
-        this.master.gain.value = this.muted ? 0 : MASTER_VOLUME;
-        const comp = this.ctx.createDynamicsCompressor();
-        this.master.connect(comp);
-        comp.connect(this.ctx.destination);
-        this.sfxBus = this.ctx.createGain();
-        this.sfxBus.gain.value = this.sfxVolume;
-        this.sfxBus.connect(this.master);
-        this.noiseBuffer = this.makeNoiseBuffer();
-        try {
-          this.music.attach(this.ctx, this.master);
-        } catch (e) {
-          /* 배경음악 연결에 실패해도 효과음은 계속 동작 */
-        }
-      }
-      if (this.ctx.state === 'suspended') {
-        const p = this.ctx.resume();
-        if (p && p.catch) p.catch(() => {});
-      }
+      if (this.ctx && this.ctx.state === 'closed') this.dropContext();
+      if (!this.ctx && !this.createContext()) return;
+      if (this.ctx.state !== 'running') this.tryResume();
       this.music.setHidden(false);
+    }
+
+    createContext() {
+      const AC = root.AudioContext || root.webkitAudioContext;
+      if (!AC) return false;
+      let ctx;
+      try {
+        ctx = new AC();
+      } catch (e) {
+        return false;
+      }
+      this.ctx = ctx;
+      this.master = ctx.createGain();
+      this.master.gain.value = this.muted ? 0 : MASTER_VOLUME;
+      const comp = ctx.createDynamicsCompressor();
+      this.master.connect(comp);
+      comp.connect(ctx.destination);
+      this.sfxBus = ctx.createGain();
+      this.sfxBus.gain.value = this.sfxVolume;
+      this.sfxBus.connect(this.master);
+      this.noiseBuffer = this.makeNoiseBuffer();
+      this.lastPlayed = Object.create(null);
+      try {
+        ctx.onstatechange = () => this.notify();
+      } catch (e) {
+        /* 상태 알림은 표시용일 뿐 */
+      }
+      try {
+        this.music.attach(ctx, this.master);
+      } catch (e) {
+        /* 배경음악 연결에 실패해도 효과음은 계속 동작 */
+      }
+      this.notify();
+      return true;
+    }
+
+    /** 쓸 수 없게 된(closed) 컨텍스트와 그 위에 만든 노드 참조를 버린다 */
+    dropContext() {
+      try {
+        this.music.detach();
+      } catch (e) {
+        /* 무시 */
+      }
+      this.ctx = null;
+      this.master = null;
+      this.sfxBus = null;
+      this.noiseBuffer = null;
+    }
+
+    tryResume() {
+      this.resumeAttempts++;
+      let p;
+      try {
+        p = this.ctx.resume();
+      } catch (e) {
+        this.resumeFailures++;
+        return;
+      }
+      if (p && typeof p.then === 'function') {
+        p.then(
+          () => this.notify(),
+          () => {
+            this.resumeFailures++; // 거부되어도 조용히: 다음 사용자 제스처에서 다시 시도
+            this.notify();
+          }
+        );
+      }
+    }
+
+    notify() {
+      if (typeof this.onchange !== 'function') return;
+      try {
+        this.onchange(this.status());
+      } catch (e) {
+        /* 표시 갱신 실패가 오디오를 멈추지 않음 */
+      }
+    }
+
+    /** 진단/상태 표시용 요약 */
+    status() {
+      return {
+        supported: !!(this.ctx || root.AudioContext || root.webkitAudioContext),
+        ctxState: this.ctx ? this.ctx.state : null,
+        musicRunning: this.music.running,
+        resumeAttempts: this.resumeAttempts,
+        resumeFailures: this.resumeFailures,
+      };
     }
 
     setMuted(muted) {
