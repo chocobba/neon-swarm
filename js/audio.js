@@ -1,14 +1,19 @@
 /*
- * NEON SWARM — Web Audio 합성 효과음
+ * NEON SWARM — Web Audio 합성 효과음 + 배경음악 연결
  * 오디오 파일 없이 오실레이터와 노이즈로 모든 소리를 만듭니다.
  * 브라우저 정책상 첫 사용자 입력(unlock) 이후에만 소리가 납니다.
+ *
+ * 그래프:  효과음 ─▶ sfxBus(효과음 볼륨) ─┐
+ *          BGM(js/music.js) ─▶ bgm 게인 ──┴▶ master(전체 음소거) ─▶ 컴프레서 ─▶ 출력
+ * 전체 음소거(M)는 둘 다 끄고, BGM 켜기/볼륨은 효과음과 별개입니다. AudioContext 는 하나만 만들어 재사용합니다.
  */
 (function (root, factory) {
   'use strict';
-  const api = factory(root);
-  if (typeof module === 'object' && module.exports) module.exports = api;
+  const isNode = typeof module === 'object' && module.exports;
+  const api = factory(root, isNode ? require('./music.js') : root.NeonMusic);
+  if (isNode) module.exports = api;
   else root.NeonAudio = api;
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (root, Music) {
   'use strict';
 
   const MASTER_VOLUME = 0.5;
@@ -60,15 +65,81 @@
     select(s) {
       s.tone({ type: 'square', f0: 660, f1: 990, dur: 0.07, vol: 0.06 });
     },
+    // ── 포획 / 구출 / 듀얼 ──
+    captureWarn(s) {
+      // 네온 웹 경고: 낮게 깜박이는 두 음
+      s.tone({ type: 'square', f0: 330, f1: 330, dur: 0.14, vol: 0.07 });
+      s.tone({ type: 'square', f0: 262, f1: 262, dur: 0.14, vol: 0.07, delay: 0.2 });
+    },
+    beamOpen(s) {
+      s.tone({ type: 'sawtooth', f0: 180, f1: 760, dur: 0.5, vol: 0.07 });
+      s.noise({ dur: 0.5, vol: 0.08, freq: 1500, freqEnd: 5000 });
+    },
+    captured(s) {
+      s.tone({ type: 'triangle', f0: 880, f1: 120, dur: 0.9, vol: 0.14 });
+      s.noise({ dur: 0.6, vol: 0.1, freq: 3500, freqEnd: 300 });
+    },
+    rescueAlert(s) {
+      s.melody([784, 988, 1175], 0.07, 'square', 0.07);
+    },
+    rescue(s) {
+      s.melody([523, 659, 784, 1047, 1319], 0.07, 'triangle', 0.14);
+    },
+    dualJoin(s) {
+      s.tone({ type: 'square', f0: 392, f1: 784, dur: 0.18, vol: 0.09 });
+      s.tone({ type: 'triangle', f0: 784, f1: 1568, dur: 0.3, vol: 0.12, delay: 0.14 });
+    },
+    dualBreak(s) {
+      s.noise({ dur: 0.35, vol: 0.3, freq: 3000, freqEnd: 200 });
+      s.tone({ type: 'sawtooth', f0: 330, f1: 70, dur: 0.3, vol: 0.12 });
+    },
+    // ── 보스 ──
+    bossWarn(s) {
+      s.tone({ type: 'sawtooth', f0: 110, f1: 82, dur: 0.7, vol: 0.12 });
+      s.tone({ type: 'square', f0: 466, f1: 466, dur: 0.12, vol: 0.06, delay: 0.1 });
+      s.tone({ type: 'square', f0: 466, f1: 466, dur: 0.12, vol: 0.06, delay: 0.4 });
+    },
+    bossHit(s) {
+      s.tone({ type: 'square', f0: 300, f1: 180, dur: 0.08, vol: 0.09 });
+      s.noise({ dur: 0.06, vol: 0.14, freq: 3200, freqEnd: 900 });
+    },
+    deflect(s) {
+      s.tone({ type: 'triangle', f0: 2200, f1: 1600, dur: 0.05, vol: 0.05 });
+    },
+    bossPhase(s) {
+      s.tone({ type: 'sawtooth', f0: 90, f1: 400, dur: 0.6, vol: 0.12 });
+      s.noise({ dur: 0.5, vol: 0.2, freq: 2000, freqEnd: 300 });
+    },
+    bossDown(s) {
+      s.noise({ dur: 1.2, vol: 0.5, freq: 3400, freqEnd: 90 });
+      s.tone({ type: 'sawtooth', f0: 330, f1: 30, dur: 1.1, vol: 0.16 });
+    },
+    beamCharge(s) {
+      s.tone({ type: 'sine', f0: 300, f1: 1200, dur: 0.8, vol: 0.06 });
+    },
+    beamFire(s) {
+      s.tone({ type: 'sawtooth', f0: 1100, f1: 220, dur: 0.45, vol: 0.1 });
+      s.noise({ dur: 0.4, vol: 0.14, freq: 4500, freqEnd: 800 });
+    },
   };
 
   class SoundFX {
-    constructor() {
+    /**
+     * @param {{bgmOn?:boolean, bgmVolume?:number, sfxVolume?:number}} [settings]
+     */
+    constructor(settings) {
+      const st = settings || {};
       this.ctx = null;
       this.master = null;
+      this.sfxBus = null;
       this.noiseBuffer = null;
       this.muted = false;
+      this.sfxVolume = typeof st.sfxVolume === 'number' ? st.sfxVolume : 1;
       this.lastPlayed = Object.create(null);
+      this.music = new Music.MusicManager({
+        enabled: st.bgmOn !== false,
+        volume: typeof st.bgmVolume === 'number' ? st.bgmVolume : 0.2,
+      });
     }
 
     /** 첫 사용자 제스처에서 호출: AudioContext 생성/재개 */
@@ -86,23 +157,49 @@
         const comp = this.ctx.createDynamicsCompressor();
         this.master.connect(comp);
         comp.connect(this.ctx.destination);
+        this.sfxBus = this.ctx.createGain();
+        this.sfxBus.gain.value = this.sfxVolume;
+        this.sfxBus.connect(this.master);
         this.noiseBuffer = this.makeNoiseBuffer();
+        try {
+          this.music.attach(this.ctx, this.master);
+        } catch (e) {
+          /* 배경음악 연결에 실패해도 효과음은 계속 동작 */
+        }
       }
       if (this.ctx.state === 'suspended') {
         const p = this.ctx.resume();
         if (p && p.catch) p.catch(() => {});
       }
+      this.music.setHidden(false);
     }
 
     setMuted(muted) {
       this.muted = !!muted;
+      this.music.setGlobalMuted(this.muted);
       if (this.master && this.ctx) {
         this.master.gain.setTargetAtTime(this.muted ? 0 : MASTER_VOLUME, this.ctx.currentTime, 0.02);
       }
     }
 
+    /** 효과음 볼륨 (0~1) — BGM·전체 음소거와 별개 */
+    setSfxVolume(v) {
+      const n = Number(v);
+      this.sfxVolume = Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : this.sfxVolume;
+      if (this.sfxBus && this.ctx) this.sfxBus.gain.setTargetAtTime(this.sfxVolume, this.ctx.currentTime, 0.02);
+    }
+
+    /** 탭이 숨겨질 때: 오디오 시계를 멈춰 스케줄러가 아무것도 예약하지 않게 함 (다시 unlock()하면 재개) */
+    suspend() {
+      this.music.setHidden(true);
+      if (this.ctx && this.ctx.state === 'running' && this.ctx.suspend) {
+        const p = this.ctx.suspend();
+        if (p && p.catch) p.catch(() => {});
+      }
+    }
+
     play(name) {
-      if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+      if (this.muted || this.sfxVolume <= 0 || !this.ctx || this.ctx.state !== 'running') return;
       const fn = SOUNDS[name];
       if (!fn) return;
       const now = this.ctx.currentTime;
@@ -141,7 +238,7 @@
       if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(Math.max(1, f1), start + dur);
       this.envelope(gain, start, vol, dur, attack);
       osc.connect(gain);
-      gain.connect(this.master);
+      gain.connect(this.sfxBus);
       osc.start(start);
       osc.stop(start + dur + 0.03);
     }
@@ -159,7 +256,7 @@
       this.envelope(gain, start, vol, dur, 0.004);
       src.connect(filter);
       filter.connect(gain);
-      gain.connect(this.master);
+      gain.connect(this.sfxBus);
       src.start(start);
       src.stop(start + dur + 0.03);
     }
@@ -171,5 +268,5 @@
     }
   }
 
-  return { SoundFX, SOUND_NAMES: Object.keys(SOUNDS) };
+  return { SoundFX, SOUND_NAMES: Object.keys(SOUNDS), SOUND_DEFS: SOUNDS };
 });

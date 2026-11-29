@@ -48,19 +48,25 @@
                 <li class="keyboard-only"><span class="keys"><kbd>Space</kbd></span><span class="action">발사·연사</span></li>
                 <li class="keyboard-only"><span class="keys"><kbd>P</kbd><kbd>Esc</kbd></span><span class="action">일시정지</span></li>
                 <li class="keyboard-only"><span class="keys"><kbd>M</kbd></span><span class="action">소리</span></li>
+                <li class="keyboard-only"><span class="keys"><kbd>B</kbd></span><span class="action">배경음악</span></li>
                 <li class="touch-only touch-row"><span class="action">아래 버튼으로 이동·발사 · 화면을 끌면 이동하며 자동 발사</span></li>
               </ul>
               <ul class="score-table" aria-label="적 점수표">
                 <li><i class="swatch swatch-drone" aria-hidden="true"></i>드론 <b>50</b></li>
                 <li><i class="swatch swatch-stinger" aria-hidden="true"></i>스팅어 <b>80</b></li>
                 <li><i class="swatch swatch-warden" aria-hidden="true"></i>워든 <b>150</b></li>
+                <li><i class="swatch swatch-captor" aria-hidden="true"></i>캐리어 <b>200</b></li>
               </ul>
               <p class="fine">돌진 중 격추 시 점수 2배 이상 · 워든은 2발 · <b class="green">×2</b> 캡슐은 12초 트윈 샷 · 10,000점 달성 시 보너스 생명</p>
+              <p class="fine fine-new"><b class="violet">웹 캐리어</b>의 보라색 빔에 오래 머무르면 기체가 포획됩니다. 급강하하는 캐리어를 격추하면 되찾아 <b class="cyan">듀얼 전투기</b>(한쪽이 맞으면 그쪽만 파괴)가 됩니다. 5·10·15… 5의 배수 스테이지는 보스전입니다.</p>
             </div>
 
             <div class="title-cta">
               <p class="best"><span>최고 점수</span><strong id="title-high">000000</strong></p>
-              <button id="btn-start" class="btn btn-primary" type="button">게임 시작</button>
+              <div class="btn-row">
+                <button id="btn-start" class="btn btn-primary" type="button">게임 시작</button>
+                <button id="btn-settings-title" class="btn btn-ghost btn-settings" type="button" aria-haspopup="dialog">소리 설정</button>
+              </div>
               <p class="hint keyboard-only">Enter 키로도 시작할 수 있습니다</p>
             </div>
           </div>
@@ -72,8 +78,36 @@
             <p class="overlay-desc" id="pause-desc"><kbd>P</kbd> 또는 <kbd>Esc</kbd> 키로 계속할 수 있습니다</p>
             <div class="btn-row">
               <button id="btn-resume" class="btn btn-primary" type="button">계속하기</button>
+              <button id="btn-settings-pause" class="btn btn-ghost btn-settings" type="button" aria-haspopup="dialog">소리 설정</button>
               <button id="btn-quit" class="btn btn-ghost" type="button">타이틀로</button>
             </div>
+          </div>
+        </section>
+
+        <section class="overlay" id="overlay-settings" role="dialog" aria-labelledby="settings-heading" hidden>
+          <div class="panel settings-panel">
+            <h2 class="overlay-title small" id="settings-heading">소리 설정</h2>
+            <div class="card settings-card">
+              <div class="setting-row">
+                <span class="setting-label" id="lbl-bgm">배경음악</span>
+                <button id="btn-bgm" class="switch" type="button" role="switch" aria-checked="true" aria-labelledby="lbl-bgm" aria-keyshortcuts="B"><span class="switch-text">켜짐</span></button>
+              </div>
+              <div class="setting-row">
+                <label class="setting-label" for="rng-bgm">음악 볼륨</label>
+                <input id="rng-bgm" class="range" type="range" min="0" max="100" step="5" value="20">
+                <output id="out-bgm" class="range-out" for="rng-bgm">20%</output>
+              </div>
+              <div class="setting-row">
+                <label class="setting-label" for="rng-sfx">효과음 볼륨</label>
+                <input id="rng-sfx" class="range" type="range" min="0" max="100" step="5" value="100">
+                <output id="out-sfx" class="range-out" for="rng-sfx">100%</output>
+              </div>
+              <div class="setting-row">
+                <span class="setting-label" id="lbl-mute">전체 음소거</span>
+                <button id="btn-mute-setting" class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lbl-mute" aria-keyshortcuts="M"><span class="switch-text">꺼짐</span></button>
+              </div>
+            </div>
+            <button id="btn-settings-close" class="btn btn-primary" type="button">닫기</button>
           </div>
         </section>
 
@@ -111,7 +145,7 @@
     </div>
 
     <p class="help" id="controls-help">
-      <kbd>←</kbd><kbd>→</kbd> 또는 <kbd>A</kbd><kbd>D</kbd> 이동 <span class="sep" aria-hidden="true">·</span> <kbd>Space</kbd> 발사 <span class="sep" aria-hidden="true">·</span> <kbd>P</kbd> 일시정지 <span class="sep" aria-hidden="true">·</span> <kbd>M</kbd> 소리
+      <kbd>←</kbd><kbd>→</kbd> 또는 <kbd>A</kbd><kbd>D</kbd> 이동 <span class="sep" aria-hidden="true">·</span> <kbd>Space</kbd> 발사 <span class="sep" aria-hidden="true">·</span> <kbd>P</kbd> 일시정지 <span class="sep" aria-hidden="true">·</span> <kbd>M</kbd> 소리 <span class="sep" aria-hidden="true">·</span> <kbd>B</kbd> 배경음악
     </p>
   </div>
 
@@ -121,7 +155,10 @@
 
   <script src="js/logic.js"></script>
   <script src="js/sprites.js"></script>
+  <script src="js/music.js"></script>
   <script src="js/audio.js"></script>
+  <script src="js/capture.js"></script>
+  <script src="js/bosses.js"></script>
   <script src="js/game.js"></script>
   <script src="js/main.js"></script>
 </body>

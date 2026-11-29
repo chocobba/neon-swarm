@@ -338,9 +338,10 @@ body {
   padding: 0.85em 0 0;
   border-top: 1px solid var(--line);
   display: grid;
-  grid-template-columns: repeat(3, auto);
+  grid-template-columns: repeat(4, auto);
   justify-content: space-between;
-  gap: 0.4em 0.6em;
+  gap: 0.4em 0.4em;
+  font-size: 0.92em;
 }
 
 .score-table li {
@@ -365,6 +366,7 @@ body {
 .swatch-drone { background: var(--cyan); box-shadow: 0 0 6px rgba(60, 240, 255, 0.6); }
 .swatch-stinger { background: var(--magenta); box-shadow: 0 0 6px rgba(255, 60, 172, 0.6); }
 .swatch-warden { background: #ffd23c; box-shadow: 0 0 6px rgba(255, 210, 60, 0.6); }
+.swatch-captor { background: #b44cff; box-shadow: 0 0 6px rgba(180, 76, 255, 0.7); }
 
 .fine {
   font-size: 0.8em;
@@ -374,6 +376,14 @@ body {
 
 .green {
   color: var(--green);
+}
+
+.violet {
+  color: #d6a8ff;
+}
+
+.cyan {
+  color: var(--cyan);
 }
 
 .title-cta {
@@ -552,6 +562,9 @@ button:focus-visible {
   .score-table {
     padding-top: 0;
     border-top: 0;
+    font-size: 0.8em;
+    gap: 0.3em 0.25em;
+    justify-content: space-around;
   }
   .panel {
     gap: 0.8em;
@@ -565,6 +578,98 @@ button:focus-visible {
   }
   .stats .stat-main dd {
     font-size: 1.7em;
+  }
+}
+
+/* ── 소리 설정 ── */
+.overlay-title.small {
+  font-size: 1.5em;
+}
+
+.settings-card {
+  width: 100%;
+  padding: 0.6em 0.8em;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2em;
+  text-align: left;
+}
+
+.setting-row {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5em;
+  min-height: 44px;
+}
+
+.setting-label {
+  font-size: 0.92em;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.setting-row .switch {
+  grid-column: 3;
+  justify-self: end;
+}
+
+.range-out {
+  min-width: 3.2em;
+  text-align: right;
+  font: 700 0.85em/1 var(--mono);
+  color: var(--cyan);
+}
+
+.range {
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  margin: 0;
+  background: transparent;
+  accent-color: var(--cyan);
+  cursor: pointer;
+}
+
+.switch {
+  min-width: 5.6em;
+  min-height: 44px;
+  padding: 0 0.9em;
+  font: 700 0.9em/1 var(--sans);
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.switch[aria-checked="true"] {
+  color: #021018;
+  background: linear-gradient(180deg, #7ff6ff, #2fd6ee);
+  border-color: transparent;
+}
+
+.switch[aria-checked="false"] {
+  color: var(--muted);
+}
+
+/* 낮은 화면에서는 설정 항목을 더 촘촘히 */
+@container screen (max-height: 470px) {
+  .settings-panel {
+    gap: 0.5em;
+  }
+  .settings-card {
+    padding: 0.2em 0.6em;
+    gap: 0;
+  }
+  .setting-row {
+    gap: 0.35em;
+  }
+  .overlay-title.small {
+    font-size: 1.25em;
+  }
+  .fine-new {
+    display: none !important;
   }
 }
 

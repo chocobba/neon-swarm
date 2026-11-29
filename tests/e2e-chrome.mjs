@@ -7,7 +7,8 @@
  *   CHROME_PATH=/path/to/chrome node tests/e2e-chrome.mjs
  *   SCREENSHOT_DIR=./shots node tests/e2e-chrome.mjs   # 스크린샷 저장 위치
  *
- * Chrome을 찾지 못하면 건너뜁니다(종료 코드 0). Node 22 이상 필요(내장 WebSocket).
+ * Chrome을 찾지 못하면 실패합니다(종료 코드 2) — 건너뜀은 성공이 아닙니다. 의도적으로 건너뛰려면 E2E_ALLOW_SKIP=1.
+ * Node 22 이상 필요(내장 WebSocket).
  */
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
@@ -43,12 +44,12 @@ function findChrome() {
 
 const chromePath = findChrome();
 if (!chromePath) {
-  console.log('SKIP: Chrome/Chromium을 찾지 못해 E2E 테스트를 건너뜁니다. (CHROME_PATH 지정 가능)');
-  process.exit(0);
+  console.log('Chrome/Chromium을 찾지 못해 E2E 테스트를 실행할 수 없습니다. (CHROME_PATH 지정 가능, 건너뛰려면 E2E_ALLOW_SKIP=1)');
+  process.exit(process.env.E2E_ALLOW_SKIP === '1' ? 0 : 2);
 }
 if (typeof WebSocket === 'undefined') {
-  console.log('SKIP: 이 Node 버전에는 내장 WebSocket이 없습니다 (Node 22+ 필요).');
-  process.exit(0);
+  console.log('이 Node 버전에는 내장 WebSocket이 없습니다 (Node 22+ 필요).');
+  process.exit(process.env.E2E_ALLOW_SKIP === '1' ? 0 : 2);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

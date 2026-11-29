@@ -322,7 +322,8 @@ test('높은 스테이지(호위 비행·지그재그·사격 증가)도 안정�
   const env = makeGame({ seed: 99 });
   const { game } = env;
   game.start();
-  for (const lv of [5, 9, 16, 25]) {
+  // 5의 배수는 보스 전용 스테이지(일반 편대 없음)이므로 일반 스테이지만 대상으로 함 (보스는 boss.test.js)
+  for (const lv of [4, 9, 16, 24]) {
     game.beginLevel(lv);
     let sawEscort = false;
     run(env, 40, (g) => {

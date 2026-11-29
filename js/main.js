@@ -23,6 +23,11 @@
     paused: $('overlay-pause'),
     gameover: $('overlay-gameover'),
   };
+  const overlaySettings = $('overlay-settings');
+  const bgmSwitch = $('btn-bgm');
+  const muteSwitch = $('btn-mute-setting');
+  const bgmRange = $('rng-bgm');
+  const sfxRange = $('rng-sfx');
 
   const MUTE_KEY = 'neonSwarm.muted';
   const START_GUARD_MS = 700; // 게임 오버 직후 연사 키로 바로 재시작되는 것을 방지
@@ -42,7 +47,10 @@
 
   const reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
-  const audio = new SoundFX();
+  // 소리 설정(배경음악 켜기/볼륨, 효과음 볼륨)은 음소거 설정과 별개 키에 저장 — 저장소가 없어도 정상 동작
+  const audioSettings = L.createAudioSettingsStore(storage);
+  const audio = new SoundFX(audioSettings.get());
+  const music = audio.music;
   const sprites = buildSprites((w, h) => {
     const c = document.createElement('canvas');
     c.width = w;
@@ -154,13 +162,25 @@
         syncInput();
         return;
       }
-      // 메뉴에서는 화살표가 페이지를 스크롤하지 않도록 (버튼 위 Space는 기본 동작 = 버튼 누르기)
-      if (code !== 'Space' || !onButton) e.preventDefault();
+      // 메뉴에서는 화살표가 페이지를 스크롤하지 않도록 (버튼 위 Space는 기본 동작 = 버튼 누르기).
+      // 단, 볼륨 슬라이더는 화살표로 조절할 수 있어야 하므로 기본 동작을 유지
+      const onSlider = !!(e.target && e.target.matches && e.target.matches('input[type="range"]'));
+      if (!onSlider && (code !== 'Space' || !onButton)) e.preventDefault();
     }
 
     if (e.repeat) return;
 
+    if (settingsOpen && (code === 'Escape' || code === 'KeyP')) {
+      e.preventDefault();
+      closeSettings();
+      return;
+    }
+
     switch (code) {
+      case 'KeyB':
+        e.preventDefault();
+        setBgmOn(!music.enabled);
+        break;
       case 'KeyP':
       case 'Escape':
         if (state === 'playing' || state === 'paused') {
@@ -175,6 +195,7 @@
       case 'Enter':
       case 'Space':
         if (onButton) break; // 포커스된 버튼의 기본 동작에 맡김
+        if (settingsOpen) break;
         if ((state === 'title' || state === 'gameover') && performance.now() - stateChangedAt > START_GUARD_MS) {
           e.preventDefault();
           startGame();
@@ -204,6 +225,7 @@
     if (document.hidden) {
       releaseAllInput();
       game.pause();
+      audio.suspend(); // 숨겨진 탭에서는 음악 스케줄러와 오디오 시계를 멈춤 (돌아와서 입력하면 재개)
     }
   });
 
@@ -295,6 +317,8 @@
     audio.setMuted(muted);
     btnMute.setAttribute('aria-pressed', String(muted));
     btnMute.title = muted ? '소리 꺼짐 (M)' : '소리 켜짐 (M)';
+    muteSwitch.setAttribute('aria-checked', String(muted));
+    muteSwitch.firstElementChild.textContent = muted ? '켜짐' : '꺼짐';
     try {
       if (storage) storage.setItem(MUTE_KEY, muted ? '1' : '0');
     } catch (e) {
@@ -302,6 +326,81 @@
     }
     announce(muted ? '소리를 껐습니다' : '소리를 켰습니다');
   }
+
+  // ── 소리 설정 (배경음악 켜기/볼륨, 효과음 볼륨) ──
+  let settingsOpen = false;
+  let settingsOpener = null;
+
+  function renderSettings() {
+    const st = audioSettings.get();
+    bgmSwitch.setAttribute('aria-checked', String(st.bgmOn));
+    bgmSwitch.firstElementChild.textContent = st.bgmOn ? '켜짐' : '꺼짐';
+    bgmRange.value = String(Math.round(st.bgmVolume * 100));
+    sfxRange.value = String(Math.round(st.sfxVolume * 100));
+    $('out-bgm').textContent = bgmRange.value + '%';
+    $('out-sfx').textContent = sfxRange.value + '%';
+    muteSwitch.setAttribute('aria-checked', String(audio.muted));
+    muteSwitch.firstElementChild.textContent = audio.muted ? '켜짐' : '꺼짐';
+  }
+
+  function setBgmOn(on) {
+    audioSettings.set({ bgmOn: !!on });
+    music.setEnabled(!!on);
+    audio.unlock();
+    renderSettings();
+    announce(on ? '배경음악을 켰습니다' : '배경음악을 껐습니다');
+    if (game.state === 'playing') canvas.focus({ preventScroll: true });
+  }
+
+  function openSettings(opener) {
+    settingsOpen = true;
+    settingsOpener = opener || null;
+    renderSettings();
+    updateOverlays();
+    focusWhenReady(bgmSwitch, 0);
+  }
+
+  function closeSettings() {
+    if (!settingsOpen) return;
+    settingsOpen = false;
+    updateOverlays();
+    const back = settingsOpener && !settingsOpener.closest('[hidden]') ? settingsOpener : null;
+    if (back) focusWhenReady(back, 0);
+  }
+
+  function updateOverlays() {
+    const state = game.state;
+    overlays.title.hidden = state !== 'title' || settingsOpen;
+    overlays.paused.hidden = state !== 'paused' || settingsOpen;
+    overlays.gameover.hidden = state !== 'gameover';
+    overlaySettings.hidden = !settingsOpen;
+  }
+
+  bgmSwitch.addEventListener('click', () => setBgmOn(!music.enabled));
+  muteSwitch.addEventListener('click', () => {
+    audio.unlock();
+    setMuted(!audio.muted);
+  });
+  bgmRange.addEventListener('input', () => {
+    const v = Number(bgmRange.value) / 100;
+    audioSettings.set({ bgmVolume: v });
+    music.setVolume(v);
+    $('out-bgm').textContent = bgmRange.value + '%';
+  });
+  sfxRange.addEventListener('input', () => {
+    const v = Number(sfxRange.value) / 100;
+    audioSettings.set({ sfxVolume: v });
+    audio.setSfxVolume(v);
+    $('out-sfx').textContent = sfxRange.value + '%';
+  });
+  // 슬라이더를 놓으면 효과음으로 현재 음량을 들려줌
+  sfxRange.addEventListener('change', () => {
+    audio.unlock();
+    audio.play('powerup');
+  });
+  $('btn-settings-title').addEventListener('click', (e) => openSettings(e.currentTarget));
+  $('btn-settings-pause').addEventListener('click', (e) => openSettings(e.currentTarget));
+  $('btn-settings-close').addEventListener('click', closeSettings);
 
   $('btn-start').addEventListener('click', startGame);
   $('btn-retry').addEventListener('click', startGame);
@@ -343,9 +442,11 @@
     const state = info.state;
     stateChangedAt = performance.now();
     document.body.dataset.state = state;
-    overlays.title.hidden = state !== 'title';
-    overlays.paused.hidden = state !== 'paused';
-    overlays.gameover.hidden = state !== 'gameover';
+    settingsOpen = false;
+    updateOverlays();
+    // 배경음악은 '플레이 중'에만: 타이틀(자동 재생 없음)·일시정지·게임 오버에서는 스케줄러를 멈춤.
+    if (state === 'title' || state === 'gameover') music.reset();
+    music.setGamePaused(state !== 'playing');
 
     const pausable = state === 'playing' || state === 'paused';
     btnPause.disabled = !pausable;
@@ -387,6 +488,8 @@
   function handleGameEvent(type, data) {
     if (type === 'state') showState(data);
     else if (type === 'announce') announce(data);
+    else if (type === 'music') music.setMode(data.mode);
+    else if (type === 'cue') music.cue(data);
   }
 
   // ── 초기화 ──
@@ -399,6 +502,7 @@
   audio.setMuted(initialMuted);
   btnMute.setAttribute('aria-pressed', String(initialMuted));
   btnMute.title = initialMuted ? '소리 꺼짐 (M)' : '소리 켜짐 (M)';
+  renderSettings();
   showState({ state: 'title' });
 
   // ── 게임 루프 (고정 시간 간격) ──
@@ -425,5 +529,28 @@
   requestAnimationFrame(frame);
 
   // 자동화 테스트·디버깅용 핸들
-  window.__neonSwarm = { game, audio };
+  window.__neonSwarm = { game, audio, music, settings: audioSettings };
+
+  // E2E 전용 결정적 진행 API: 주소에 ?e2e=1 이 있을 때만 노출됩니다. 실제 엔진 갱신 루프(game.update)를
+  // 그대로 돌릴 뿐 승패·상태를 직접 선언하지 않습니다.
+  let e2e = false;
+  try {
+    e2e = new URLSearchParams(window.location.search).has('e2e');
+  } catch (err) {
+    e2e = false;
+  }
+  if (e2e) {
+    window.__neonSwarmTest = {
+      /** n 스테이지부터 새 판 시작 (실제 beginLevel 경로) */
+      startAt(n) {
+        audio.unlock();
+        game.startAtLevel(n);
+      },
+      /** 게임 시간을 seconds 만큼 실제 갱신 루프로 진행 (타이머 정지 중에도 재현 가능) */
+      advance(seconds) {
+        const steps = Math.round(seconds / STEP);
+        for (let i = 0; i < steps; i++) game.update(STEP);
+      },
+    };
+  }
 })();

@@ -4,14 +4,21 @@
  * (스프라이트·오디오·저장소·이벤트 콜백을 주입받음) Node에서도 시뮬레이션할 수 있습니다.
  *
  * 상태: 'title' → 'playing' ⇄ 'paused' → 'gameover' → 'playing' | 'title'
+ *
+ * 하위 시스템: capture.js(웹 캐리어·네온 웹·포획/구출), bosses.js(5의 배수 스테이지 보스).
+ * 듀얼 전투기(this.dual)는 이 파일에서 다룹니다 — 구출로만 얻고, 한쪽이 파괴되면 싱글로 돌아갑니다.
  */
 (function (root, factory) {
   'use strict';
   const isNode = typeof module === 'object' && module.exports;
-  const api = factory(isNode ? require('./logic.js') : root.NeonLogic);
+  const api = factory(
+    isNode ? require('./logic.js') : root.NeonLogic,
+    isNode ? require('./capture.js') : root.NeonCapture,
+    isNode ? require('./bosses.js') : root.NeonBosses
+  );
   if (isNode) module.exports = api;
   else root.NeonGame = api;
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (L) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (L, Capture, Bosses) {
   'use strict';
 
   const W = L.WIDTH;
@@ -28,6 +35,11 @@
   const TWIN_DURATION = 12;
   const GAME_OVER_DELAY = 2.2;
   const LEVEL_CLEAR_DELAY = 2.6;
+  const DUAL_HIT_INVULN = 1.4; // 듀얼 한쪽이 파괴된 직후의 짧은 무적 (같은 프레임 이중 피격 방지)
+  const DUAL_JOIN_INVULN = 0.8;
+  const DUAL_TWIN_COOLDOWN = 0.125; // 듀얼 + 트윈 캡슐: 약 36% 빠른 연사 (탄 차선은 2개 그대로)
+  const MAX_SUBSTEP = 1 / 60; // 프레임이 길어도 한 번에 이 시간보다 크게 갱신하지 않음
+  const MAX_UPDATE = 0.5;
 
   const COLORS = {
     cyan: '#3cf0ff',
@@ -38,7 +50,7 @@
     green: '#3cff9a',
     white: '#ffffff',
   };
-  const TYPE_COLOR = { drone: COLORS.cyan, stinger: COLORS.magenta, warden: COLORS.yellow };
+  const TYPE_COLOR = { drone: COLORS.cyan, stinger: COLORS.magenta, warden: COLORS.yellow, captor: COLORS.purple };
   // 한글 라벨은 시스템 산세리프, 숫자는 고정폭 — 로컬 폰트만 사용
   const FONT_UI = 'system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Segoe UI", sans-serif';
   const FONT_NUM = 'ui-monospace, "SF Mono", "Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace';
@@ -52,6 +64,19 @@
 
   const noop = () => {};
   const SILENT_AUDIO = { play: noop };
+
+  /** 오디오 오류(재생기 예외 등)가 게임 루프를 멈추지 않도록 play 를 감쌉니다 */
+  function safeAudio(audio) {
+    return {
+      play(name) {
+        try {
+          audio.play(name);
+        } catch (e) {
+          /* 소리 실패는 게임 진행과 무관 */
+        }
+      },
+    };
+  }
 
   function angleDiff(a, b) {
     let d = a - b;
@@ -96,7 +121,7 @@
      */
     constructor(opts = {}) {
       this.sprites = opts.sprites || null;
-      this.audio = opts.audio || SILENT_AUDIO;
+      this.audio = safeAudio(opts.audio || SILENT_AUDIO);
       this.rng = opts.random || Math.random;
       this.onEvent = opts.onEvent || noop;
       this.reducedMotion = !!opts.reducedMotion;
@@ -110,6 +135,8 @@
       this.stars = this.makeStars(90);
       this.gridScroll = 0;
       this.nextId = 1;
+      this.capture = new Capture.CaptureSystem(this);
+      this.bosses = new Bosses.BossSystem(this);
       this.resetRun();
     }
 
@@ -143,6 +170,13 @@
       this.capsule = null;
       this.banner = null;
       this.player = { x: W / 2, alive: true, cooldown: 0, invuln: 0, respawnTimer: 0, tilt: 0, muzzle: 0 };
+      this.dual = false;
+      this.dualPulse = 0;
+      this.stage = L.classifyStage(1);
+      this.isBossStage = false;
+      this.bossCleared = false;
+      this.capture.reset();
+      this.bosses.reset();
       this.stats = { shots: 0, hits: 0, kills: 0 };
       this.twinTimer = 0;
       this.gameOverTimer = 0;
@@ -162,6 +196,15 @@
       this.runStartHigh = this.highScore;
       this.player.invuln = 1.0;
       this.beginLevel(1);
+      this.setState('playing');
+    }
+
+    /** 테스트·E2E용: 새 판을 시작하되 n 스테이지부터 (실제 beginLevel 경로를 그대로 탐) */
+    startAtLevel(n) {
+      this.resetRun();
+      this.runStartHigh = this.highScore;
+      this.player.invuln = 1.0;
+      this.beginLevel(Math.max(1, Math.floor(Number(n) || 1)));
       this.setState('playing');
     }
 
@@ -207,18 +250,39 @@
     beginLevel(n) {
       this.level = n;
       this.cfg = L.levelConfig(n);
+      this.stage = L.classifyStage(n);
+      this.isBossStage = this.stage.boss;
+      this.bossCleared = false;
       this.levelClearing = false;
       this.formationTime = 0;
       this.breathe = 0;
+      // 보스 스테이지는 일반 편대 없이 보스만 (buildFormation 이 빈 목록을 돌려줌)
       this.enemies = L.buildFormation(n).map((spec) => this.makeEnemy(spec));
       this.playerBullets = [];
       this.enemyBullets = [];
       this.capsule = null;
       this.diveTimer = 2.5;
       this.formationFireTimer = this.cfg.formationFireInterval + 2;
-      this.showBanner(`스테이지 ${n}`, `${this.cfg.formation.name} 편대 접근 중`, 2.4);
-      this.audio.play('levelStart');
-      this.emit('announce', `스테이지 ${n} 시작. ${this.cfg.formation.name} 편대.`);
+      this.capture.onLevelBegin(n);
+      this.bosses.onLevelBegin(n);
+      if (this.isBossStage) {
+        const name = this.bosses.boss.name;
+        this.showBanner(`경고! ${name}`, `스테이지 ${n} · 보스 전투`, 2.6);
+        this.audio.play('bossWarn');
+        this.cue('bossWarn');
+        this.emit('music', { mode: 'boss' });
+        this.emit('announce', `스테이지 ${n}. 경고! 보스 ${name} 등장.`);
+      } else {
+        this.showBanner(`스테이지 ${n}`, `${this.cfg.formation.name} 편대 접근 중`, 2.4);
+        this.audio.play('levelStart');
+        this.emit('music', { mode: 'battle' });
+        this.emit('announce', `스테이지 ${n} 시작. ${this.cfg.formation.name} 편대.`);
+      }
+    }
+
+    /** 음악 큐(스팅어) 요청 — 오디오 계층이 듣고 재생 여부를 결정합니다 */
+    cue(name) {
+      this.emit('cue', name);
     }
 
     makeEnemy(spec) {
@@ -238,6 +302,11 @@
         flash: 0,
         hurt: false,
         dead: false,
+        // 웹 캐리어 전용
+        holding: false,
+        rescue: false,
+        rescueTimer: 0,
+        cap: null,
       });
     }
 
@@ -247,8 +316,24 @@
 
     // ───────────────────────── 갱신 ─────────────────────────
 
+    /**
+     * 외부에서 부르는 갱신. 프레임이 길어져도(탭 전환·저성능) 작은 조각으로 나누어 안정적으로 진행합니다.
+     * 비정상 값(NaN·음수)은 무시합니다.
+     */
     update(dt) {
       if (this.state === 'paused') return;
+      let left = Number(dt);
+      if (!Number.isFinite(left) || left <= 0) return;
+      left = Math.min(left, MAX_UPDATE);
+      while (left > 1e-9) {
+        const step = Math.min(left, MAX_SUBSTEP);
+        this.step(step);
+        left -= step;
+        if (this.state === 'paused') return;
+      }
+    }
+
+    step(dt) {
       this.time += dt;
       this.updateStars(dt);
       this.updateParticles(dt);
@@ -265,9 +350,12 @@
         if (this.banner.t >= this.banner.dur) this.banner = null;
       }
       this.shake = Math.max(0, this.shake - dt * 18);
+      if (this.dualPulse > 0) this.dualPulse = Math.max(0, this.dualPulse - dt);
       this.updatePlayer(dt);
       this.updateFormation(dt);
       this.updateEnemies(dt);
+      this.capture.update(dt);
+      this.bosses.update(dt);
       this.updateDiveAI(dt);
       this.updateFormationFire(dt);
       this.updateBullets(dt);
@@ -300,25 +388,39 @@
         speed = Math.min(PLAYER_SPEED * 1.3, Math.abs(diff) / dt);
         fire = true;
       }
-      p.x = L.clamp(p.x + dir * speed * dt, 20, W - 20);
+      const range = L.playerXRange(this.dual);
+      p.x = L.clamp(p.x + dir * speed * dt, range.min, range.max);
       p.tilt += (dir - p.tilt) * Math.min(1, dt * 10);
       if (fire && p.cooldown <= 0) this.firePlayer();
     }
 
+    /**
+     * 발사. 싱글: 기존 그대로(트윈 캡슐이면 두 발·최대 4발).
+     * 듀얼: 두 기체가 각각 한 발씩(좌우 차선 2개, 최대 4발). 듀얼 + 트윈 캡슐이면 연사 간격만 짧아지고(최대 6발)
+     * 차선이 4개로 늘어나지는 않습니다.
+     */
     firePlayer() {
       const p = this.player;
       const twin = this.twinTimer > 0;
-      const need = twin ? 2 : 1;
-      const max = twin ? 4 : 2;
-      if (this.playerBullets.length + need > max) return;
       const y = PLAYER_Y - 14;
-      if (twin) {
-        this.playerBullets.push(this.makeBullet(p.x - 7, y), this.makeBullet(p.x + 7, y));
+      if (this.dual) {
+        const max = twin ? 6 : 4;
+        if (this.playerBullets.length + 2 > max) return;
+        for (const x of L.playerPartsX(p.x, true)) this.playerBullets.push(this.makeBullet(x, y));
+        this.stats.shots += 2;
+        p.cooldown = twin ? DUAL_TWIN_COOLDOWN : FIRE_COOLDOWN;
       } else {
-        this.playerBullets.push(this.makeBullet(p.x, y));
+        const need = twin ? 2 : 1;
+        const max = twin ? 4 : 2;
+        if (this.playerBullets.length + need > max) return;
+        if (twin) {
+          this.playerBullets.push(this.makeBullet(p.x - 7, y), this.makeBullet(p.x + 7, y));
+        } else {
+          this.playerBullets.push(this.makeBullet(p.x, y));
+        }
+        this.stats.shots += need;
+        p.cooldown = FIRE_COOLDOWN;
       }
-      this.stats.shots += need;
-      p.cooldown = FIRE_COOLDOWN;
       p.muzzle = 0.06;
       this.audio.play('shoot');
     }
@@ -330,10 +432,12 @@
     respawnPlayer() {
       // 급강하 중인 적이 바닥 근처에 있으면 잠시 대기
       const danger = this.enemies.some((e) => (e.state === 'diving' || e.state === 'returning') && e.y > H - 170 && e.y < H);
-      if (danger) {
+      // 펼쳐진 네온 웹 한가운데로 재투입되지 않도록 잠시 대기
+      if (danger || this.capture.beamCovers(W / 2)) {
         this.player.respawnTimer = 0.3;
         return;
       }
+      this.dual = false;
       Object.assign(this.player, { x: W / 2, alive: true, invuln: INVULN_TIME, cooldown: 0.3, tilt: 0 });
       this.enemyBullets = [];
     }
@@ -364,6 +468,10 @@
           e.x = s.x;
           e.y = s.y;
           e.angle += angleDiff(0, e.angle) * Math.min(1, dt * 6);
+          continue;
+        }
+        if (e.state === 'capturing') {
+          this.capture.updateCaptor(e, dt);
           continue;
         }
         this.followPath(e, dt);
@@ -397,6 +505,12 @@
       while (e.segT >= 1) {
         e.segIndex++;
         if (e.segIndex >= e.segs.length) {
+          if (e.ephemeral) {
+            // 보스 미니언: 경로가 끝나면 편대로 돌아가지 않고 사라짐 (스테이지 클리어를 막지 않음)
+            e.dead = true;
+            e.segs = null;
+            return;
+          }
           e.state = 'formation';
           e.segs = null;
           e.shots = null;
@@ -439,6 +553,7 @@
     }
 
     updateDiveAI(dt) {
+      if (this.isBossStage) return; // 보스 스테이지의 적(미니언·호위 캐리어)은 보스/포획 시스템이 직접 움직임
       if (!this.player.alive || this.levelClearing || this.gameOverTimer > 0) return;
       if (this.activeEnemiesEntering()) return;
       this.diveTimer -= dt;
@@ -448,7 +563,8 @@
       this.diveTimer = cfg.diveInterval * (0.6 + this.rng() * 0.8) * (desperate ? 0.55 : 1);
       const divers = this.enemies.filter((e) => e.state === 'diving' || e.state === 'returning').length;
       if (divers >= cfg.maxDivers + (desperate ? 1 : 0)) return;
-      const pool = this.enemies.filter((e) => e.state === 'formation');
+      // 포획한 기체를 든 캐리어는 구출 급강하 일정(capture.js)으로만 움직임
+      const pool = this.enemies.filter((e) => e.state === 'formation' && !e.holding);
       if (!pool.length) return;
       const wardens = pool.filter((e) => e.type === 'warden');
       const leader = wardens.length && this.rng() < 0.3 ? this.pick(wardens) : this.pick(pool);
@@ -480,6 +596,7 @@
     }
 
     updateFormationFire(dt) {
+      if (this.isBossStage) return;
       if (!this.player.alive || this.levelClearing || this.gameOverTimer > 0) return;
       this.formationFireTimer -= dt;
       if (this.formationFireTimer > 0) return;
@@ -509,7 +626,7 @@
         b.y += b.vy * dt;
         b.t += dt;
       }
-      this.enemyBullets = this.enemyBullets.filter((b) => b.y < H + 20 && b.x > -20 && b.x < W + 20);
+      this.enemyBullets = this.enemyBullets.filter((b) => b.y < H + 20 && b.y > -40 && b.x > -20 && b.x < W + 20);
     }
 
     updateCapsule(dt) {
@@ -527,13 +644,30 @@
         this.twinTimer = TWIN_DURATION;
         this.audio.play('powerup');
         this.addFloater(p.x, PLAYER_Y - 30, '트윈 샷!', COLORS.green);
-        this.emit('announce', '트윈 샷 획득! 12초 동안 두 발씩 발사합니다.');
+        this.emit(
+          'announce',
+          this.dual
+            ? '트윈 샷 획득! 12초 동안 듀얼 전투기의 연사가 빨라집니다.'
+            : '트윈 샷 획득! 12초 동안 두 발씩 발사합니다.'
+        );
       }
     }
 
+    /** 기체 전체를 감싸는 상자 (캡슐 획득용). 듀얼이면 두 기체를 모두 포함 */
     playerHitbox(extra) {
       const e = extra || 0;
-      return { x: this.player.x, y: PLAYER_Y + 2, w: 18 + e, h: 16 + e };
+      const w = this.dual ? 18 + L.DUAL_OFFSET * 2 : 18;
+      return { x: this.player.x, y: PLAYER_Y + 2, w: w + e, h: 16 + e };
+    }
+
+    /** 피격 판정용 기체별 상자. 듀얼은 좌(0)·우(1) 각자 18×16, 싱글은 side=null 하나 */
+    playerParts() {
+      const p = this.player;
+      return L.playerPartsX(p.x, this.dual).map((x, i) => ({
+        x,
+        side: this.dual ? i : null,
+        box: { x, y: PLAYER_Y + 2, w: 18, h: 16 },
+      }));
     }
 
     enemyHitbox(e) {
@@ -542,41 +676,53 @@
     }
 
     handleCollisions() {
-      // 플레이어 탄 → 적
+      // 플레이어 탄 → 보스 / 적 (잡힌 기체는 적이 아니므로 맞지 않음)
       for (let i = this.playerBullets.length - 1; i >= 0; i--) {
         const b = this.playerBullets[i];
+        let consumed = false;
         for (const e of this.enemies) {
           if (e.dead || e.state === 'waiting') continue;
           if (L.overlaps(b, this.enemyHitbox(e))) {
-            this.playerBullets.splice(i, 1);
             this.stats.hits++;
             this.hitEnemy(e);
+            consumed = true;
             break;
           }
         }
+        if (!consumed && this.bosses.hitTest(b)) consumed = true;
+        if (consumed) this.playerBullets.splice(i, 1);
       }
       const p = this.player;
+      // 이번 프레임의 플레이어 피격은 최대 한 번 (듀얼의 양쪽·탄+몸통이 동시에 닿아도 중복 처리하지 않음)
+      let struck = false;
       if (p.alive && p.invuln <= 0) {
-        const hb = this.playerHitbox();
+        const parts = this.playerParts();
         // 적 탄 → 플레이어
-        for (let i = 0; i < this.enemyBullets.length; i++) {
+        outer: for (let i = 0; i < this.enemyBullets.length; i++) {
           const b = this.enemyBullets[i];
-          if (L.overlaps({ x: b.x, y: b.y, w: 4, h: 8 }, hb)) {
-            this.enemyBullets.splice(i, 1);
-            this.killPlayer();
-            break;
+          const bb = { x: b.x, y: b.y, w: (b.hw || 2) * 2, h: (b.hh || 4) * 2 };
+          for (const part of parts) {
+            if (L.overlaps(bb, part.box)) {
+              this.enemyBullets.splice(i, 1);
+              this.damagePlayer(part.side);
+              struck = true;
+              break outer;
+            }
           }
         }
       }
-      if (p.alive && p.invuln <= 0) {
-        const hb = this.playerHitbox();
+      if (!struck && p.alive && p.invuln <= 0) {
+        const parts = this.playerParts();
         // 적 기체 몸통 충돌
-        for (const e of this.enemies) {
+        outer2: for (const e of this.enemies) {
           if (e.dead || e.state === 'waiting' || e.state === 'formation') continue;
-          if (L.overlaps(this.enemyHitbox(e), hb)) {
-            this.destroyEnemy(e, true);
-            this.killPlayer();
-            break;
+          const hb = this.enemyHitbox(e);
+          for (const part of parts) {
+            if (L.overlaps(hb, part.box)) {
+              this.destroyEnemy(e, true);
+              this.damagePlayer(part.side);
+              break outer2;
+            }
           }
         }
       }
@@ -595,23 +741,86 @@
       this.destroyEnemy(e, false);
     }
 
-    destroyEnemy(e, byCollision) {
+    /**
+     * @param {object} [opts]  noDrop: 캡슐을 떨어뜨리지 않음 · quiet: 점수·격추 수·효과음 없이 정리(보스 격파 시 남은 적)
+     */
+    destroyEnemy(e, byCollision, opts) {
       if (e.dead) return;
       e.dead = true;
+      const o = opts || {};
       const t = L.ENEMY_TYPES[e.type];
+      // 잡힌 기체를 든 캐리어면 기체 해방 (구출 급강하 중이면 보너스, 아니면 탈출)
+      this.capture.onEnemyDestroyed(e);
+      if (o.quiet) {
+        this.explode(e.x, e.y, TYPE_COLOR[e.type], 12);
+        return;
+      }
       const diving = e.state === 'diving';
       const pts = diving ? t.diveScore : t.score;
       this.addScore(pts);
       this.stats.kills++;
       if (diving) this.addFloater(e.x, e.y, String(pts), TYPE_COLOR[e.type]);
-      const big = e.type === 'warden';
+      const big = e.type === 'warden' || e.type === 'captor';
       this.explode(e.x, e.y, TYPE_COLOR[e.type], big ? 34 : 20);
       this.audio.play(big ? 'bigExplode' : 'explode');
       if (big) this.addShake(4);
-      if (!byCollision && !this.capsule && !this.levelClearing) {
+      if (!o.noDrop && !byCollision && !e.minion && !this.capsule && !this.levelClearing) {
         const chance = big ? 0.25 : 0.035;
         if (this.rng() < chance) this.capsule = { x: e.x, y: e.y, vy: 85, t: 0 };
       }
+    }
+
+    /**
+     * 플레이어 피격 처리의 단일 진입점. 듀얼이면 맞은 쪽 기체만 파괴되어 싱글로 돌아가고(예비 기체 소모 없음),
+     * 싱글이면 기존처럼 생명 1을 잃습니다. 이미 파괴됐거나 무적이면 아무 일도 하지 않습니다.
+     */
+    damagePlayer(side) {
+      const p = this.player;
+      if (!p.alive || p.invuln > 0) return false;
+      if (!this.dual) {
+        this.killPlayer();
+        return true;
+      }
+      const xs = L.playerPartsX(p.x, true);
+      const hit = side === 1 ? 1 : 0;
+      const survivor = xs[1 - hit];
+      this.explode(xs[hit], PLAYER_Y, COLORS.cyan, 28);
+      this.explode(xs[hit], PLAYER_Y, COLORS.magenta, 14);
+      this.addShake(6);
+      this.audio.play('dualBreak');
+      this.dual = false;
+      p.x = L.clamp(survivor, 20, W - 20);
+      p.invuln = DUAL_HIT_INVULN;
+      this.emit('announce', '듀얼 전투기 한쪽이 파괴되었습니다. 싱글로 돌아갑니다.');
+      return true;
+    }
+
+    /** 포획 확정 시 예비 기체 1기를 소모(생명 -1). 조건이 안 되면 false — 마지막 생명은 포획되지 않음 */
+    consumeFighterForCapture() {
+      const p = this.player;
+      if (!p.alive || this.dual || this.lives < 2) return false;
+      p.alive = false;
+      p.respawnTimer = RESPAWN_DELAY;
+      p.invuln = 0;
+      this.lives = Math.max(1, this.lives - 1);
+      this.twinTimer = 0;
+      return true;
+    }
+
+    /** 구출된 기체가 합류: 듀얼 전투기 완성. side: 새 기체가 붙는 쪽(-1 왼쪽, +1 오른쪽) */
+    joinDual(side) {
+      const p = this.player;
+      if (this.dual) return;
+      if (!p.alive) return;
+      const r = L.playerXRange(true);
+      p.x = L.clamp(p.x + (side || 1) * L.DUAL_OFFSET, r.min, r.max);
+      this.dual = true;
+      this.dualPulse = 1.2;
+      p.invuln = Math.max(p.invuln, DUAL_JOIN_INVULN);
+      this.audio.play('dualJoin');
+      this.explode(p.x, PLAYER_Y, COLORS.cyan, 16);
+      this.addFloater(p.x, PLAYER_Y - 36, '듀얼 전투기!', COLORS.cyan);
+      this.emit('announce', '듀얼 전투기 완성! 두 기체가 함께 발사하며, 한쪽이 맞으면 그쪽만 파괴됩니다.');
     }
 
     killPlayer() {
@@ -621,6 +830,7 @@
       p.respawnTimer = RESPAWN_DELAY;
       this.lives = Math.max(0, this.lives - 1);
       this.twinTimer = 0;
+      this.dual = false;
       this.explode(p.x, PLAYER_Y, COLORS.cyan, 40);
       this.explode(p.x, PLAYER_Y, COLORS.magenta, 24);
       this.explode(p.x, PLAYER_Y, COLORS.orange, 16);
@@ -629,6 +839,7 @@
       if (this.lives <= 0) {
         this.gameOverTimer = GAME_OVER_DELAY;
         this.highScores.submit(this.score);
+        this.capture.cancelBeam();
       } else {
         this.emit('announce', `격추당했습니다! 남은 생명 ${this.lives}`);
       }
@@ -653,20 +864,42 @@
         if (this.gameOverTimer <= 0) this.endGame();
         return;
       }
-      if (!this.levelClearing && this.enemies.length === 0) {
+      if (!this.levelClearing && this.isLevelCleared()) {
         this.levelClearing = true;
         this.clearTimer = LEVEL_CLEAR_DELAY;
         const bonus = L.levelClearBonus(this.level);
         this.addScore(bonus);
         this.enemyBullets = [];
+        this.capture.cancelBeam();
         this.showBanner(`스테이지 ${this.level} 클리어!`, `보너스 +${bonus}`, LEVEL_CLEAR_DELAY - 0.2);
         this.audio.play('levelClear');
+        this.cue('victory');
         this.emit('announce', `스테이지 ${this.level} 클리어! 보너스 ${bonus}점.`);
       }
       if (this.levelClearing) {
         this.clearTimer -= dt;
-        if (this.clearTimer <= 0) this.beginLevel(this.level + 1);
+        // 풀려난 기체가 아직 합류 중이면 기다림 (기체를 놓고 다음 스테이지로 넘어가지 않음)
+        if (this.clearTimer <= 0 && !this.capture.captive) this.beginLevel(this.level + 1);
       }
+    }
+
+    /**
+     * 스테이지 클리어 조건. 일반: 모든 적 처치 + 잡힌 기체 없음(캐리어를 처치해야 끝남).
+     * 보스: 보스 격파 처리 완료 + 잡힌 기체 해결.
+     */
+    isLevelCleared() {
+      if (this.capture.captive) return false;
+      if (this.isBossStage) return this.bossCleared && this.enemies.length === 0;
+      return this.enemies.length === 0;
+    }
+
+    /** bosses.js 가 격파 연출을 마친 뒤 정확히 한 번 호출 */
+    onBossDefeated(boss) {
+      if (this.bossCleared) return;
+      this.bossCleared = true;
+      this.addScore(boss.cfg.score);
+      this.addFloater(boss.x, boss.y, '+' + boss.cfg.score, COLORS.yellow);
+      this.emit('announce', `${boss.name} 격파! 보너스 ${boss.cfg.score}점.`);
     }
 
     // ───────────────────────── 이펙트 ─────────────────────────
@@ -763,9 +996,14 @@
         this.drawAttract(ctx);
         this.drawParticles(ctx);
       } else {
+        this.capture.drawBeam(ctx);
+        this.bosses.draw(ctx);
         this.drawEnemies(ctx);
+        this.capture.drawCaptive(ctx);
+        this.capture.drawRescueSignals(ctx);
         this.drawCapsule(ctx);
         this.drawPlayer(ctx);
+        this.capture.drawExposure(ctx);
         this.drawBullets(ctx);
         this.drawParticles(ctx);
         this.drawFloaters(ctx);
@@ -880,34 +1118,59 @@
       if (!p.alive) return;
       if (p.invuln > 0 && Math.floor(p.invuln * 12) % 2 === 0) return;
       const y = PLAYER_Y;
-      // 엔진 불꽃
+      const xs = L.playerPartsX(p.x, this.dual);
+      const spr = this.sprites && this.sprites.player;
+      // 엔진 불꽃 · 총구 섬광
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      const flick = 4 + Math.random() * 5;
-      ctx.fillStyle = 'rgba(255,122,60,0.8)';
-      ctx.fillRect(p.x - 4, y + 11, 3, flick);
-      ctx.fillRect(p.x + 1, y + 11, 3, flick);
-      ctx.fillStyle = 'rgba(255,210,60,0.9)';
-      ctx.fillRect(p.x - 3, y + 11, 1, flick * 0.6);
-      ctx.fillRect(p.x + 2, y + 11, 1, flick * 0.6);
-      if (p.muzzle > 0) {
-        ctx.fillStyle = 'rgba(200,255,255,0.8)';
-        ctx.beginPath();
-        ctx.arc(p.x, y - 14, 5, 0, Math.PI * 2);
-        ctx.fill();
+      for (const x of xs) {
+        const flick = 4 + Math.random() * 5;
+        ctx.fillStyle = 'rgba(255,122,60,0.8)';
+        ctx.fillRect(x - 4, y + 11, 3, flick);
+        ctx.fillRect(x + 1, y + 11, 3, flick);
+        ctx.fillStyle = 'rgba(255,210,60,0.9)';
+        ctx.fillRect(x - 3, y + 11, 1, flick * 0.6);
+        ctx.fillRect(x + 2, y + 11, 1, flick * 0.6);
+        if (p.muzzle > 0) {
+          ctx.fillStyle = 'rgba(200,255,255,0.8)';
+          ctx.beginPath();
+          ctx.arc(x, y - 14, 5, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       ctx.restore();
-      this.drawSprite(ctx, this.sprites && this.sprites.player, p.x, y, p.tilt * 0.12);
+      if (this.dual) this.drawDualLink(ctx, xs, y);
+      for (const x of xs) this.drawSprite(ctx, spr, x, y, p.tilt * 0.12);
       if (this.twinTimer > 0) {
+        // 트윈 샷 캡슐 효과: 녹색 고리 (듀얼이면 두 기체를 감싸는 타원) — 듀얼 연결부(청록/자홍)와 구별됨
         ctx.save();
-        ctx.globalAlpha = 0.35 + 0.25 * Math.sin(this.time * 10);
+        ctx.globalAlpha = this.reducedMotion ? 0.5 : 0.35 + 0.25 * Math.sin(this.time * 10);
         ctx.strokeStyle = COLORS.green;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.arc(p.x, y + 1, 19, 0, Math.PI * 2);
+        ctx.ellipse(p.x, y + 1, this.dual ? 19 + L.DUAL_OFFSET : 19, 19, 0, 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
       }
+    }
+
+    /** 듀얼 전투기의 연결 막대: 두 기체 사이를 청록·자홍 결합 장치로 이음 */
+    drawDualLink(ctx, xs, y) {
+      const pulse = this.dualPulse > 0 && !this.reducedMotion ? 0.5 + 0.5 * Math.sin(this.time * 30) : 0;
+      ctx.save();
+      const x0 = xs[0] + 6;
+      const x1 = xs[1] - 6;
+      ctx.fillStyle = '#16204e';
+      ctx.fillRect(x0, y + 1, x1 - x0, 5);
+      ctx.fillStyle = COLORS.cyan;
+      ctx.fillRect(x0, y + 1, x1 - x0, 1.5);
+      ctx.fillStyle = COLORS.magenta;
+      ctx.fillRect(x0, y + 4.5, x1 - x0, 1.5);
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.5 + 0.5 * pulse;
+      ctx.fillStyle = '#d9fbff';
+      ctx.fillRect((x0 + x1) / 2 - 3, y + 0.5, 6, 6);
+      ctx.restore();
     }
 
     drawBullets(ctx) {
@@ -920,6 +1183,10 @@
         ctx.fillRect(b.x - 1, b.y - 7, 2, 14);
       }
       for (const b of this.enemyBullets) {
+        if (b.boss) {
+          this.drawBossBullet(ctx, b);
+          continue;
+        }
         const pulse = 0.7 + 0.3 * Math.sin(b.t * 20);
         ctx.fillStyle = `rgba(255,60,172,${0.35 * pulse})`;
         ctx.beginPath();
@@ -935,6 +1202,32 @@
         ctx.fill();
       }
       ctx.restore();
+    }
+
+    /** 보스 탄: 종류별로 색·모양을 달리해 읽기 쉽게 (둥근 구체 = 느린 탄, 마름모 = 조준탄) */
+    drawBossBullet(ctx, b) {
+      const color = { spread: '255,60,172', needle: '255,177,60', ring: '255,122,60', spiral: '255,210,60', wave: '60,255,154' }[b.kind] || '255,60,172';
+      const r = b.w / 2;
+      ctx.fillStyle = `rgba(${color},0.35)`;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, r + 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgb(${color})`;
+      ctx.beginPath();
+      if (b.kind === 'needle') {
+        const a = Math.atan2(b.vy, b.vx);
+        ctx.moveTo(b.x + Math.cos(a) * (r + 4), b.y + Math.sin(a) * (r + 4));
+        ctx.lineTo(b.x + Math.cos(a + 2.4) * r, b.y + Math.sin(a + 2.4) * r);
+        ctx.lineTo(b.x + Math.cos(a - 2.4) * r, b.y + Math.sin(a - 2.4) * r);
+        ctx.closePath();
+      } else {
+        ctx.arc(b.x, b.y, r * 0.7, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 1.4, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     drawCapsule(ctx) {
@@ -1058,20 +1351,43 @@
         }
       }
 
+      if (this.isBossStage) this.bosses.drawHud(ctx, k);
+      this.capture.drawHud(ctx, k);
+
+      // 듀얼 전투기 표시 (구출로 얻은 영구 상태) — 트윈 샷 캡슐(12초 제한, 녹색)과 색·위치·글자가 다름
+      let stackY = H - 10;
+      if (this.dual) {
+        const w = 124 * k;
+        const h = 26 * k;
+        const x = W - 10 - w;
+        const y = stackY - h;
+        drawCard(ctx, x, y, w, h);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.font = `700 ${11 * k}px ${FONT_UI}`;
+        ctx.fillStyle = COLORS.cyan;
+        ctx.fillText('듀얼 전투기', x + 10 * k, y + h / 2);
+        ctx.fillStyle = COLORS.magenta;
+        ctx.fillRect(x + w - 26 * k, y + h / 2 - 3, 8 * k, 6);
+        ctx.fillStyle = COLORS.cyan;
+        ctx.fillRect(x + w - 16 * k, y + h / 2 - 3, 8 * k, 6);
+        stackY = y - 6 * k;
+      }
+
       if (this.twinTimer > 0) {
         const w = 124 * k;
         const h = 26 * k;
         const x = W - 10 - w;
-        const y = H - 10 - h;
+        const y = stackY - h;
         const left = this.twinTimer / TWIN_DURATION;
         drawCard(ctx, x, y, w, h);
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.font = `700 ${11 * k}px ${FONT_UI}`;
         ctx.fillStyle = COLORS.green;
-        ctx.fillText('트윈 샷', x + 10 * k, y + h / 2);
-        const bx = x + 58 * k;
-        const bw = 56 * k;
+        ctx.fillText(this.dual ? '트윈 샷·연사' : '트윈 샷', x + 10 * k, y + h / 2);
+        const bx = x + (this.dual ? 74 : 58) * k;
+        const bw = (this.dual ? 40 : 56) * k;
         roundRectPath(ctx, bx, y + h / 2 - 3, bw, 6, 3);
         ctx.fillStyle = 'rgba(60, 255, 154, 0.15)';
         ctx.fill();
@@ -1090,5 +1406,10 @@
     TWIN_DURATION,
     GAME_OVER_DELAY,
     LEVEL_CLEAR_DELAY,
+    RESPAWN_DELAY,
+    INVULN_TIME,
+    DUAL_HIT_INVULN,
+    DUAL_TWIN_COOLDOWN,
+    FIRE_COOLDOWN,
   };
 });

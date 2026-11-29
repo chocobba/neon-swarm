@@ -24,6 +24,8 @@
     drone: { name: '드론', hp: 1, score: 50, diveScore: 100, w: 22, h: 16 },
     stinger: { name: '스팅어', hp: 1, score: 80, diveScore: 160, w: 22, h: 18 },
     warden: { name: '워든', hp: 2, score: 150, diveScore: 400, w: 26, h: 20 },
+    // 웹 캐리어: 편대의 일부로 등장해 '네온 웹' 빔으로 전투기를 포획하는 적
+    captor: { name: '웹 캐리어', hp: 2, score: 200, diveScore: 500, w: 26, h: 20 },
   };
   const TYPE_BY_CHAR = { D: 'drone', S: 'stinger', W: 'warden' };
 
@@ -163,8 +165,9 @@
     return FORMATION_TOP + row * SLOT_SPACING_Y;
   }
 
-  /** 스테이지의 적 배치 목록 생성 */
+  /** 스테이지의 적 배치 목록 생성. 보스 스테이지는 일반 편대 없이 빈 목록입니다. */
   function buildFormation(level) {
+    if (classifyStage(level).boss) return [];
     const cfg = levelConfig(level);
     const specs = [];
     cfg.formation.rows.forEach((line, row) => {
@@ -176,11 +179,38 @@
         specs.push({ type, row, col, hp, slotX: slotX(col), slotY: slotY(row) });
       }
     });
+    placeCaptors(specs, captorCount(level));
     specs.forEach((s, i) => {
       s.group = Math.floor(i / ENTRY_GROUP_SIZE);
       s.order = i % ENTRY_GROUP_SIZE;
     });
     return specs;
+  }
+
+  /**
+   * 편대 맨 윗줄 워든 자리 가운데 중앙에 가까운 칸을 웹 캐리어로 바꿉니다(한쪽에 몰리지 않게 좌우 번갈아 선택).
+   * 다른 적 종류는 그대로 유지됩니다.
+   */
+  function placeCaptors(specs, count) {
+    if (count <= 0) return;
+    const wardens = specs.filter((s) => s.type === 'warden');
+    if (!wardens.length) return;
+    const topRow = Math.min(...wardens.map((s) => s.row));
+    const center = (GRID_COLS - 1) / 2;
+    const cand = wardens.filter((s) => s.row === topRow);
+    const left = cand.filter((s) => s.col <= center).sort((a, b) => b.col - a.col);
+    const right = cand.filter((s) => s.col > center).sort((a, b) => a.col - b.col);
+    const order = [];
+    for (let i = 0; order.length < cand.length; i++) {
+      if (left[i]) order.push(left[i]);
+      if (right[i]) order.push(right[i]);
+    }
+    // 윗줄에 후보가 모자라면 나머지 워든 중에서 채움
+    for (const s of wardens) if (!order.includes(s)) order.push(s);
+    for (const s of order.slice(0, count)) {
+      s.type = 'captor';
+      s.hp = ENEMY_TYPES.captor.hp;
+    }
   }
 
   /**
@@ -358,6 +388,284 @@
     };
   }
 
+  // ───────────────────────── 스테이지 규칙 · 보스 ─────────────────────────
+
+  const BOSS_EVERY = 5;
+  const BOSS_CYCLE = ['webQueen', 'ironMantis', 'neonHive'];
+
+  function normalizeLevel(level) {
+    return Math.max(1, Math.floor(Number(level) || 1));
+  }
+
+  /**
+   * 스테이지 분류 — 5의 배수 스테이지는 보스 전용, 나머지는 일반.
+   * 보스 종류는 5·10·15 → 웹 퀸·아이언 맨티스·네온 하이브가 순환(20·25·30은 더 강한 같은 순서).
+   */
+  function classifyStage(level) {
+    const lv = normalizeLevel(level);
+    if (lv % BOSS_EVERY !== 0) {
+      return { level: lv, kind: 'normal', boss: false, bossType: null, bossIndex: -1, tier: 0 };
+    }
+    const idx = lv / BOSS_EVERY - 1;
+    return {
+      level: lv,
+      kind: 'boss',
+      boss: true,
+      bossType: BOSS_CYCLE[idx % BOSS_CYCLE.length],
+      bossIndex: idx,
+      tier: Math.floor(idx / BOSS_CYCLE.length) + 1,
+    };
+  }
+
+  function isBossStage(level) {
+    return classifyStage(level).boss;
+  }
+
+  function getBossType(level) {
+    return classifyStage(level).bossType;
+  }
+
+  /** 보스 기본 수치(1회차 기준). 같은 회차 안에서는 모두 '맞춘 횟수' 단위 체력입니다. */
+  const BOSS_TYPES = {
+    webQueen: {
+      name: '웹 퀸',
+      hp: 24,
+      score: 6000,
+      w: 96,
+      h: 54,
+      weakW: 40,
+      weakH: 18,
+      weakWindow: 4.2, // 약점이 열려 있는 시간(초)
+      closedTime: 5.0, // 약점이 닫혀 있는 시간(초)
+    },
+    ironMantis: {
+      name: '아이언 맨티스',
+      turretHp: 8,
+      coreHp: 14,
+      score: 9000,
+      w: 120,
+      h: 64,
+      turretW: 30,
+      turretH: 26,
+      coreW: 38,
+      coreH: 30,
+    },
+    neonHive: {
+      name: '네온 하이브',
+      hp: 34,
+      score: 12000,
+      w: 84,
+      h: 74,
+      phase2At: 0.5, // 체력 비율이 이 값 이하가 되면 2단계
+    },
+  };
+
+  const BOSS_TIER_CAP = 4;
+
+  /**
+   * 보스 스테이지 설정. 회차(tier)가 오르면 체력은 선형으로만(+25%/회차, 최대 4회차),
+   * 탄 수·패턴 조합은 상한 안에서만 늘어납니다.
+   */
+  function bossConfig(level) {
+    const c = classifyStage(level);
+    if (!c.boss) return null;
+    const base = BOSS_TYPES[c.bossType];
+    const tier = Math.min(c.tier, BOSS_TIER_CAP);
+    const scale = 1 + 0.25 * (tier - 1);
+    const cfg = Object.assign({}, base, {
+      type: c.bossType,
+      level: c.level,
+      tier,
+      rawTier: c.tier,
+      hpScale: scale,
+      score: base.score + 2000 * (tier - 1),
+      maxBullets: Math.min(40, 22 + 6 * tier),
+      spreadCount: Math.min(7, 3 + 2 * Math.min(tier, 3)),
+      bulletSpeed: lerp(150, 200, Math.min(1, (tier - 1) / 3)),
+      fireScale: 1 - 0.1 * (tier - 1), // 낮을수록 빠름
+      maxMinions: Math.min(8, 4 + tier),
+      extraPattern: tier >= 2, // 2회차부터 추가 패턴 조합 1개
+    });
+    if (base.hp) cfg.hp = Math.round(base.hp * scale);
+    if (base.turretHp) {
+      cfg.turretHp = Math.round(base.turretHp * scale);
+      cfg.coreHp = Math.round(base.coreHp * scale);
+    }
+    return cfg;
+  }
+
+  // ───────────────────────── 보스 탄막 패턴 (순수 함수) ─────────────────────────
+
+  /** 부채꼴 탄: n발을 aim(라디안, 아래쪽=π/2) 중심으로 arc 폭 안에 고르게 배치 */
+  function spreadAngles(n, arc, aim) {
+    const cnt = Math.max(1, Math.floor(n));
+    if (cnt === 1) return [aim];
+    const out = [];
+    for (let i = 0; i < cnt; i++) out.push(aim - arc / 2 + (arc * i) / (cnt - 1));
+    return out;
+  }
+
+  /** 링 탄: n발을 offset 만큼 돌려 원형으로 배치 */
+  function ringAngles(n, offset) {
+    const cnt = Math.max(1, Math.floor(n));
+    const out = [];
+    for (let i = 0; i < cnt; i++) out.push((offset || 0) + (Math.PI * 2 * i) / cnt);
+    return out;
+  }
+
+  /**
+   * 파도 탄 한 줄의 x 좌표 목록. 슬롯 n개 중 gapIndex 부터 gapSlots(기본 2)개를 비워 통로를 만듭니다.
+   * 통로는 항상 존재하므로 화면 전체를 덮는 피할 수 없는 줄이 되지 않습니다.
+   */
+  function waveRowXs(n, gapIndex, gapSlots) {
+    const cnt = Math.max(4, Math.floor(n));
+    const gap = Math.max(1, Math.floor(gapSlots || 2));
+    const g0 = clamp(Math.floor(gapIndex) || 0, 0, cnt - gap);
+    const xs = [];
+    for (let i = 0; i < cnt; i++) {
+      if (i >= g0 && i < g0 + gap) continue;
+      xs.push(30 + ((WIDTH - 60) * i) / (cnt - 1));
+    }
+    return xs;
+  }
+
+  /** 가로 탄 위치들 사이에서 탄(반폭 halfW)이 없는 가장 넓은 통로의 폭 */
+  function widestFreeSpan(xs, halfW, minX, maxX) {
+    const lo = minX === undefined ? 0 : minX;
+    const hi = maxX === undefined ? WIDTH : maxX;
+    const pts = xs.slice().sort((a, b) => a - b);
+    let best = 0;
+    let prev = lo;
+    for (const x of pts) {
+      best = Math.max(best, x - halfW - prev);
+      prev = x + halfW;
+    }
+    return Math.max(best, hi - prev);
+  }
+
+  /**
+   * 선분(레이저 중심선)과 점 사이 거리 — 조준 레이저 판정용.
+   */
+  function distPointSegment(px, py, ax, ay, bx, by) {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 > 0 ? clamp(((px - ax) * dx + (py - ay) * dy) / len2, 0, 1) : 0;
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  }
+
+  // ───────────────────────── 웹 캐리어 · 네온 웹 ─────────────────────────
+
+  /** 일반 스테이지 편대에 들어가는 웹 캐리어 수: 1스테이지 1기, 4스테이지부터 2기. 보스 스테이지는 0기. */
+  function captorCount(level) {
+    const c = classifyStage(level);
+    if (c.boss) return 0;
+    return c.level <= 3 ? 1 : 2;
+  }
+
+  /**
+   * 포획 빔 타이밍. 1스테이지는 경고(telegraph)를 아주 길게, 이후 점차 짧아지되 하한을 둡니다.
+   * 노출 시간(exposure)은 빔 안에 연속으로 머물러야 하는 시간입니다.
+   */
+  function captureTiming(level) {
+    const lv = normalizeLevel(level);
+    const t = Math.min(1, (lv - 1) / 13);
+    return {
+      firstDelay: lv === 1 ? 7 : lerp(5, 3.5, t), // 편대가 자리를 잡은 뒤 첫 시도까지(초)
+      cooldown: lerp(9, 6, t), // 시도 후 다음 시도까지(초)
+      approach: 1.1,
+      telegraph: lv === 1 ? 2.8 : lerp(2.2, 1.4, t),
+      open: 0.45, // 빔이 펼쳐지는 시간
+      hold: lerp(2.6, 2.2, t), // 빔이 완전히 열려 있는 시간
+      close: 0.35,
+      exposure: lerp(0.85, 0.55, t),
+      drift: lv <= 3 ? 0 : lerp(8, 26, t), // 빔 중심의 느린 좌우 이동 속도(px/s)
+      lift: 1.0, // 포획된 기체가 끌려 올라가는 시간
+    };
+  }
+
+  const BEAM_SPREAD = 0.2;
+  const BEAM_MIN_HALF = 8;
+
+  /** 꼭짓점에서 거리 d 만큼 떨어진 곳의 빔 반폭. open(0~1)은 펼쳐진 정도. */
+  function beamHalfWidth(d, open, spread) {
+    const k = spread === undefined ? BEAM_SPREAD : spread;
+    const o = clamp(open === undefined ? 1 : open, 0, 1);
+    return (BEAM_MIN_HALF + Math.max(0, d) * k) * o;
+  }
+
+  /** 가로 폭 halfW 의 물체 중심이 빔 안에 완전히 겹치는지(작은 여유 pad 만큼 안쪽에서만 인정) */
+  function beamContains(beam, x, y, pad) {
+    const d = y - beam.y;
+    if (d < 0 || beam.open <= 0) return false;
+    return Math.abs(x - beam.x) <= beamHalfWidth(d, beam.open, beam.spread) - (pad || 0);
+  }
+
+  // ───────────────────────── 듀얼 전투기 ─────────────────────────
+
+  const PLAYER_HALF_W = 20;
+  const DUAL_OFFSET = 14; // 중심에서 각 기체까지의 거리
+  const DUAL_HALF_W = PLAYER_HALF_W + DUAL_OFFSET;
+
+  /** 이동 가능한 중심 x 범위 — 듀얼이면 폭이 넓어져 범위가 좁아짐 */
+  function playerXRange(dual) {
+    const m = dual ? DUAL_HALF_W : PLAYER_HALF_W;
+    return { min: m, max: WIDTH - m };
+  }
+
+  /** 현재 존재하는 기체들의 중심 x 목록 (싱글 1개, 듀얼 2개) */
+  function playerPartsX(x, dual) {
+    return dual ? [x - DUAL_OFFSET, x + DUAL_OFFSET] : [x];
+  }
+
+  // ───────────────────────── 소리 설정 저장 ─────────────────────────
+
+  const AUDIO_DEFAULTS = Object.freeze({ bgmOn: true, bgmVolume: 0.2, sfxVolume: 1 });
+
+  function normalizeAudioSettings(raw) {
+    const o = raw && typeof raw === 'object' ? raw : {};
+    const vol = (v, d) => {
+      const n = typeof v === 'number' ? v : parseFloat(v);
+      return Number.isFinite(n) ? clamp(n, 0, 1) : d;
+    };
+    return {
+      bgmOn: typeof o.bgmOn === 'boolean' ? o.bgmOn : AUDIO_DEFAULTS.bgmOn,
+      bgmVolume: vol(o.bgmVolume, AUDIO_DEFAULTS.bgmVolume),
+      sfxVolume: vol(o.sfxVolume, AUDIO_DEFAULTS.sfxVolume),
+    };
+  }
+
+  /**
+   * 배경음악/효과음 설정 저장소. 기존 음소거 키(neonSwarm.muted)와 별개입니다.
+   * 저장소가 없거나 예외를 던지거나 값이 손상되어도 기본값으로 안전하게 동작합니다.
+   */
+  function createAudioSettingsStore(storage, key) {
+    const k = key || 'neonSwarm.audio';
+    let cur = normalizeAudioSettings(null);
+    try {
+      if (storage) {
+        const text = storage.getItem(k);
+        if (text) cur = normalizeAudioSettings(JSON.parse(text));
+      }
+    } catch (e) {
+      cur = normalizeAudioSettings(null);
+    }
+    return {
+      get() {
+        return Object.assign({}, cur);
+      },
+      set(patch) {
+        cur = normalizeAudioSettings(Object.assign({}, cur, patch));
+        try {
+          if (storage) storage.setItem(k, JSON.stringify(cur));
+        } catch (e) {
+          /* 저장 실패는 무시 — 이번 세션 동안은 메모리에 유지 */
+        }
+        return Object.assign({}, cur);
+      },
+    };
+  }
+
   return {
     WIDTH,
     HEIGHT,
@@ -388,5 +696,31 @@
     accuracy,
     formatScore,
     createHighScoreStore,
+    BOSS_EVERY,
+    BOSS_CYCLE,
+    BOSS_TYPES,
+    spreadAngles,
+    ringAngles,
+    waveRowXs,
+    widestFreeSpan,
+    distPointSegment,
+    classifyStage,
+    isBossStage,
+    getBossType,
+    bossConfig,
+    captorCount,
+    captureTiming,
+    BEAM_SPREAD,
+    BEAM_MIN_HALF,
+    beamHalfWidth,
+    beamContains,
+    PLAYER_HALF_W,
+    DUAL_OFFSET,
+    DUAL_HALF_W,
+    playerXRange,
+    playerPartsX,
+    AUDIO_DEFAULTS,
+    normalizeAudioSettings,
+    createAudioSettingsStore,
   };
 });

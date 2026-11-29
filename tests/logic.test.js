@@ -16,9 +16,13 @@ test('편대 배치 데이터가 올바른 형식이다', () => {
   }
 });
 
-test('모든 스테이지에서 적 배치가 화면 안·중복 없이 생성된다', () => {
+test('모든 스테이지에서 적 배치가 화면 안·중복 없이 생성된다 (보스 스테이지는 일반 편대 없음)', () => {
   for (let lv = 1; lv <= 30; lv++) {
     const specs = L.buildFormation(lv);
+    if (L.isBossStage(lv)) {
+      assert.deepEqual(specs, [], `boss stage ${lv} has no normal wave`);
+      continue;
+    }
     assert.ok(specs.length >= 20, `level ${lv} has enemies`);
     const keys = new Set(specs.map((s) => `${s.row}:${s.col}`));
     assert.equal(keys.size, specs.length, 'unique slots');
@@ -216,5 +220,111 @@ test('스프라이트 픽셀 맵이 유효하고 렌더링된다', () => {
   assert.equal(sprites.drone.length, 2);
   assert.equal(sprites.flash.warden.length, 2);
   assert.ok(log.calls.fillRect > 100);
+  assert.deepEqual(log.badArgs, []);
+});
+
+test('웹 캐리어는 편대 맨 윗줄 워든 자리에만 들어가고, 다른 적 종류는 유지된다', () => {
+  assert.equal(L.ENEMY_TYPES.captor.hp, 2);
+  assert.ok(L.ENEMY_TYPES.captor.score > L.ENEMY_TYPES.warden.score);
+  for (let lv = 1; lv <= 60; lv++) {
+    if (L.isBossStage(lv)) continue;
+    const specs = L.buildFormation(lv);
+    const captors = specs.filter((s) => s.type === 'captor');
+    assert.equal(captors.length, L.captorCount(lv));
+    assert.ok(captors.length >= 1 && captors.length <= 2);
+    const topRow = Math.min(...specs.filter((s) => s.type === 'warden' || s.type === 'captor').map((s) => s.row));
+    for (const c of captors) assert.equal(c.row, topRow, `stage ${lv}: captor sits in the top warden row`);
+    // 원래 편대와 비교: 총 적 수는 같고 캐리어로 바뀐 것은 워든뿐
+    const original = L.FORMATIONS[(lv - 1) % L.FORMATIONS.length].rows.join('').replace(/\./g, '');
+    assert.equal(specs.length, original.length);
+    assert.equal(specs.filter((s) => s.type === 'warden').length + captors.length, (original.match(/W/g) || []).length);
+    assert.equal(specs.filter((s) => s.type === 'drone').length, (original.match(/D/g) || []).length);
+    assert.equal(specs.filter((s) => s.type === 'stinger').length, (original.match(/S/g) || []).length);
+  }
+  assert.equal(L.buildFormation(1).filter((s) => s.type === 'captor').length, 1);
+  assert.equal(L.captorCount(5), 0);
+});
+
+test('네온 웹 빔 기하: 거리에 따라 퍼지고, 펼침 정도에 비례하며, 화면의 1/3 이하 폭', () => {
+  assert.ok(L.beamHalfWidth(0, 1) === L.BEAM_MIN_HALF);
+  assert.ok(L.beamHalfWidth(200, 1) > L.beamHalfWidth(100, 1));
+  assert.equal(L.beamHalfWidth(200, 0), 0);
+  assert.ok(Math.abs(L.beamHalfWidth(200, 0.5) - L.beamHalfWidth(200, 1) / 2) < 1e-9);
+  // 캐리어가 펼치는 최대 폭 (호버 높이 → 플레이어 높이)
+  const d = L.PLAYER_Y - 262;
+  const widthAtPlayer = L.beamHalfWidth(d, 1) * 2;
+  assert.ok(widthAtPlayer < L.WIDTH / 3, `fair dodge space (${widthAtPlayer}px of ${L.WIDTH})`);
+  const beam = { x: 240, y: 270, open: 1, spread: L.BEAM_SPREAD };
+  assert.equal(L.beamContains(beam, 240, L.PLAYER_Y), true);
+  assert.equal(L.beamContains(beam, 240 + L.beamHalfWidth(L.PLAYER_Y - 270, 1) + 1, L.PLAYER_Y), false);
+  assert.equal(L.beamContains(beam, 240, 200), false, 'above the apex');
+  assert.equal(L.beamContains(Object.assign({}, beam, { open: 0 }), 240, L.PLAYER_Y), false, 'closed beam contains nothing');
+  // 노출 시간: 1스테이지가 가장 길고 하한이 있으며, 경고도 1스테이지가 가장 김
+  for (let lv = 2; lv <= 50; lv++) {
+    const a = L.captureTiming(lv);
+    assert.ok(a.exposure >= 0.5 && a.telegraph >= 1.3 && a.hold >= 2);
+    assert.ok(a.exposure <= L.captureTiming(1).exposure + 1e-9);
+    for (const v of Object.values(a)) assert.ok(Number.isFinite(v));
+  }
+});
+
+test('듀얼 기하: 폭이 넓어져 이동 범위가 줄고, 각 기체 위치가 대칭이다', () => {
+  assert.deepEqual(L.playerPartsX(200, false), [200]);
+  assert.deepEqual(L.playerPartsX(200, true), [200 - L.DUAL_OFFSET, 200 + L.DUAL_OFFSET]);
+  const single = L.playerXRange(false);
+  const dual = L.playerXRange(true);
+  assert.equal(single.min, 20);
+  assert.ok(dual.min > single.min && dual.max < single.max);
+  assert.equal(dual.min + dual.max, L.WIDTH);
+  assert.ok(L.DUAL_OFFSET * 2 >= 26, 'ships do not overlap (sprite is 26px wide)');
+});
+
+test('선분-점 거리 (조준 레이저 판정)', () => {
+  assert.equal(L.distPointSegment(5, 5, 0, 0, 10, 0), 5);
+  assert.equal(L.distPointSegment(-3, 4, 0, 0, 10, 0), 5, 'clamped to the endpoint');
+  assert.equal(L.distPointSegment(1, 1, 2, 2, 2, 2), Math.SQRT2);
+});
+
+test('새 스프라이트(웹 캐리어·포획 기체·보스 3종)의 픽셀 맵이 유효하고 렌더링된다', () => {
+  const widthOk = (rows, name) => {
+    const w = rows[0].length;
+    rows.forEach((r) => assert.equal(r.length, w, `${name}: equal row widths`));
+    return w;
+  };
+  const colors = (rows, pal, name) => {
+    for (const r of rows) for (const ch of r) assert.ok(ch === '.' || pal[ch], `${name}: color for '${ch}'`);
+  };
+  S.ART.captor.forEach((rows, i) => {
+    widthOk(rows, 'captor' + i);
+    colors(rows, S.PALETTES.captor, 'captor');
+    assert.equal(rows.length, S.ART.captor[0].length === 13 ? 10 : 10);
+  });
+  assert.equal(S.ART.captor[0][0].length * S.PIXEL, L.ENEMY_TYPES.captor.w, 'captor sprite matches hitbox width');
+  assert.equal(S.ART.captor.length, 2);
+  // 캐리어는 워든·스팅어와 다른 실루엣/색 (팔레트가 서로 다름)
+  assert.notDeepEqual(S.PALETTES.captor, S.PALETTES.warden);
+  assert.notDeepEqual(S.ART.captor[0], S.ART.warden[0]);
+  const bossArt = [
+    ['queen', S.ART.queen[0], [S.PALETTES.webQueenClosed, S.PALETTES.webQueenOpen]],
+    ['mantisBody', S.ART.mantisBody[0], [S.PALETTES.mantis]],
+    ['mantisTurret', S.ART.mantisTurret[0], [S.PALETTES.mantis]],
+    ['mantisCore', S.ART.mantisCore[0], [S.PALETTES.mantisCoreShield, S.PALETTES.mantisCoreOpen]],
+    ['hive', S.ART.hive[0], [S.PALETTES.hive1, S.PALETTES.hive2]],
+  ];
+  for (const [name, rows, pals] of bossArt) {
+    widthOk(rows, name);
+    for (const pal of pals) colors(rows, pal, name);
+  }
+  // 세 보스는 크기/실루엣이 서로 다름 (이름만 다른 확대판이 아님)
+  const sig = bossArt.filter(([n]) => ['queen', 'mantisBody', 'hive'].includes(n)).map(([, rows]) => rows.length + 'x' + rows[0].length);
+  assert.equal(new Set(sig).size, 3);
+  assert.ok(S.ART.queen[0][0].length * S.BOSS_PIXEL > L.ENEMY_TYPES.warden.w * 2.5, 'bosses are much bigger than normal enemies');
+  assert.equal(S.sym(['AB']).join(''), 'ABA');
+  assert.equal(S.flip(['AB']).join(''), 'BA');
+  const log = { calls: {}, badArgs: [] };
+  const sprites = S.buildSprites(makeStubCanvasFactory(log));
+  for (const k of ['captor', 'queen', 'mantisCore', 'hive']) assert.equal(sprites[k].length, 2, k);
+  assert.ok(sprites.captive.canvas && sprites.mantisBody.canvas && sprites.mantisTurretL.canvas && sprites.mantisTurretR.canvas);
+  assert.ok(sprites.bossFlash.queen.canvas && sprites.flash.captor.length === 2);
   assert.deepEqual(log.badArgs, []);
 });
