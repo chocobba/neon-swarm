@@ -23,6 +23,7 @@
     title: $('overlay-title'),
     paused: $('overlay-pause'),
     gameover: $('overlay-gameover'),
+    interlude: $('overlay-learning'),
   };
   const overlaySettings = $('overlay-settings');
   const bgmSwitch = $('btn-bgm');
@@ -66,6 +67,7 @@
     audio,
     storage,
     reducedMotion: !!(reducedMotionQuery && reducedMotionQuery.matches),
+    interlude: true, // 일반 스테이지 클리어 뒤 선택 활동('음악 신호 해독') 제안 — 브라우저에서만 켬
     onEvent: handleGameEvent,
   });
 
@@ -135,8 +137,9 @@
     game.input.fire = kb.fire || touchHeld.fire;
   }
 
-  function releaseAllInput() {
-    heldKeys.clear();
+  /** keepKeys: 물리적으로 눌려 있는 키 기록은 남긴다(포커스 이동을 키를 뗄 때까지 미루기 위해). 게임 입력과 터치는 모두 놓음 */
+  function releaseAllInput(keepKeys) {
+    if (!keepKeys) heldKeys.clear();
     touchHeld.left = touchHeld.right = touchHeld.fire = false;
     game.input.pointerX = null;
     dragPointerId = null;
@@ -145,6 +148,7 @@
       b.dispatchEvent(new Event('releaseinput'));
     });
     syncInput();
+    if (keepKeys) game.input.left = game.input.right = game.input.fire = false;
   }
 
   let stateChangedAt = 0;
@@ -189,7 +193,7 @@
         break;
       case 'KeyP':
       case 'Escape':
-        if (state === 'playing' || state === 'paused') {
+        if (state === 'playing' || state === 'paused' || state === 'interlude') {
           e.preventDefault();
           game.togglePause();
         }
@@ -340,12 +344,18 @@
     game.start();
   }
 
-  function setMuted(muted) {
-    audio.setMuted(muted);
+  /** 전체 음소거 표시를 실제 오디오 상태에 맞춘다 (선택 활동이 '이번만 소리 켜기'로 임시로 바꾼 경우에도 정직하게 표시) */
+  function renderMuteState() {
+    const muted = audio.muted;
     btnMute.setAttribute('aria-pressed', String(muted));
     btnMute.title = muted ? '소리 꺼짐 (M)' : '소리 켜짐 (M)';
     muteSwitch.setAttribute('aria-checked', String(muted));
     muteSwitch.firstElementChild.textContent = muted ? '켜짐' : '꺼짐';
+  }
+
+  function setMuted(muted) {
+    audio.setMuted(muted);
+    renderMuteState();
     try {
       if (storage) storage.setItem(MUTE_KEY, muted ? '1' : '0');
     } catch (e) {
@@ -387,6 +397,8 @@
   }
 
   function renderAudioStatus() {
+    renderMuteState();
+    learning.refreshAudio();
     bgmStatusEl.textContent = currentBgmStatus().text;
     // 일시정지 화면: 플레이 중이었다면 소리가 막혀 있을 상태인지 알려 준다 (계속하기 버튼이 제스처가 됨)
     audioHintEl.hidden = !(game.state === 'paused' && currentBgmStatus('playing').blocked);
@@ -426,6 +438,7 @@
     overlays.title.hidden = state !== 'title' || settingsOpen;
     overlays.paused.hidden = state !== 'paused' || settingsOpen;
     overlays.gameover.hidden = state !== 'gameover';
+    overlays.interlude.hidden = state !== 'interlude' || settingsOpen;
     overlaySettings.hidden = !settingsOpen;
   }
 
@@ -476,6 +489,7 @@
 
   // ── 상태별 UI ──
   let focusToken = 0;
+  const learning = window.NeonLearningUI.create({ game, audio, announce, focusWhenReady, onAudioChanged: () => renderAudioStatus() });
 
   /** 게임 키를 모두 놓고 최소 시간이 지난 뒤 포커스를 이동 (누르고 있던 Space가 버튼을 누르는 사고 방지) */
   function focusWhenReady(el, minDelay) {
@@ -503,7 +517,7 @@
     music.setGamePaused(state !== 'playing');
     renderAudioStatus();
 
-    const pausable = state === 'playing' || state === 'paused';
+    const pausable = state === 'playing' || state === 'paused' || state === 'interlude';
     btnPause.disabled = !pausable;
     btnPause.setAttribute('aria-pressed', String(state === 'paused'));
 
@@ -516,6 +530,10 @@
       case 'playing':
         focusToken++;
         canvas.focus({ preventScroll: true });
+        break;
+      case 'interlude':
+        // 선택 활동: 누르고 있던 이동·발사 키/터치를 모두 놓는다 (남은 입력이 답을 누르거나 다음 판에서 발사되지 않도록)
+        releaseAllInput(true); // Space 를 누른 채여도 뗄 때까지 버튼으로 포커스를 옮기지 않음 (heldKeys 유지)
         break;
       case 'paused':
         releaseAllInput();
@@ -538,6 +556,7 @@
       default:
         break;
     }
+    learning.onState(info);
   }
 
   function handleGameEvent(type, data) {
@@ -584,7 +603,7 @@
   requestAnimationFrame(frame);
 
   // 자동화 테스트·디버깅용 핸들
-  window.__neonSwarm = { game, audio, music, settings: audioSettings };
+  window.__neonSwarm = { game, audio, music, settings: audioSettings, learning };
 
   // E2E 전용 결정적 진행 API: 주소에 ?e2e=1 이 있을 때만 노출됩니다. 실제 엔진 갱신 루프(game.update)를
   // 그대로 돌릴 뿐 승패·상태를 직접 선언하지 않습니다.

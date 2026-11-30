@@ -12,7 +12,7 @@ function makeParam() {
 }
 
 /**
- * resumeMode: 'ok'(즉시 running) | 'reject'(거부) | 'pending'(끝나지 않음) | 'stay'(이행되지만 상태는 그대로)
+ * resumeMode: 'ok'(즉시 running) | 'later'(잠시 뒤 running) | 'reject'(거부) | 'pending'(끝나지 않음) | 'stay'(이행되지만 상태는 그대로)
  */
 function makeFakeCtx(opts = {}) {
   const ctx = {
@@ -71,6 +71,14 @@ function makeFakeCtx(opts = {}) {
           return new Promise(() => {});
         case 'stay':
           return Promise.resolve();
+        case 'later':
+          // 실제 브라우저처럼 비동기로 running 이 됨 (제스처 직후 바로 되지 않음)
+          return new Promise((res) =>
+            setTimeout(() => {
+              ctx.setState('running');
+              res();
+            }, 10)
+          );
         default:
           ctx.setState('running');
           return Promise.resolve();
@@ -141,4 +149,29 @@ function withFakeAudioContext(factoryOpts, fn) {
   }
 }
 
-module.exports = { makeFakeCtx, makeFakeTimers, withFakeAudioContext };
+/** withFakeAudioContext 의 async 판: fn 이 끝날 때까지(await) 전역을 가짜로 유지한다 */
+async function withFakeAudioContextAsync(factoryOpts, fn) {
+  const saved = globalThis.AudioContext;
+  const savedSet = globalThis.setInterval;
+  const savedClear = globalThis.clearInterval;
+  const ctxs = [];
+  const timers = makeFakeTimers();
+  globalThis.AudioContext = function Fake() {
+    const opts = typeof factoryOpts === 'function' ? factoryOpts(ctxs.length) : factoryOpts;
+    const c = makeFakeCtx(opts);
+    ctxs.push(c);
+    return c;
+  };
+  globalThis.setInterval = timers.setInterval;
+  globalThis.clearInterval = timers.clearInterval;
+  try {
+    return await fn({ ctxs, timers });
+  } finally {
+    if (saved === undefined) delete globalThis.AudioContext;
+    else globalThis.AudioContext = saved;
+    globalThis.setInterval = savedSet;
+    globalThis.clearInterval = savedClear;
+  }
+}
+
+module.exports = { makeFakeCtx, makeFakeTimers, withFakeAudioContext, withFakeAudioContextAsync };

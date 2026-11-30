@@ -919,3 +919,264 @@ body.touch-mode .touch-only {
     border: 1px solid ButtonText;
   }
 }
+
+/* ── 선택 활동: 음악 신호 해독 ── */
+#overlay-learning {
+  /* 위쪽 점수 카드가 제목 뒤로 비쳐 글자가 겹쳐 보이지 않도록 다른 메뉴보다 더 어둡게 */
+  background: rgba(3, 5, 22, 0.95);
+}
+
+.learning-panel {
+  gap: 0.8em;
+}
+
+.btn-small {
+  min-width: 0;
+  padding: 0.6em 1em;
+  font-size: 0.9em;
+  letter-spacing: 0;
+}
+
+.learning-optout {
+  min-height: 44px;
+  padding: 0 1em;
+  font: 600 0.85em/1 var(--sans);
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.learning-optout[hidden],
+.learning-quiz[hidden],
+.learning-guide[hidden],
+.learning-audio-actions .btn[hidden] {
+  display: none;
+}
+
+.learning-quiz {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.7em;
+}
+
+.learning-subtitle {
+  margin: 0;
+  font: 700 1.05em/1.2 var(--sans);
+  color: var(--cyan);
+  letter-spacing: 0.04em;
+}
+
+.learning-prompt {
+  font-weight: 600;
+}
+
+.signal-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5em;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.signal-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  padding: 0.35em 0.7em;
+  font-size: 0.85em;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+}
+
+.chip-num {
+  display: inline-grid;
+  place-items: center;
+  width: 1.5em;
+  height: 1.5em;
+  font: 700 0.9em/1 var(--mono);
+  color: #021018;
+  background: var(--faint);
+  border-radius: 50%;
+}
+
+.signal-chip.is-playing {
+  color: #fff;
+  border-color: var(--cyan);
+  box-shadow: 0 0 12px rgba(60, 240, 255, 0.55);
+}
+
+.signal-chip.is-playing .chip-num {
+  background: var(--cyan);
+}
+
+.learning-audio {
+  min-height: 2.9em;
+  font-size: 0.85em;
+  color: var(--muted);
+}
+
+.learning-audio.is-warning {
+  color: var(--yellow);
+}
+
+.learning-audio-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5em;
+}
+
+.learning-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5em;
+  width: 100%;
+}
+
+.learn-opt {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2em;
+  min-width: 44px;
+  min-height: 56px;
+  padding: 0.4em 0.2em;
+  font: 700 0.9em/1.25 var(--sans);
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  cursor: pointer;
+}
+
+.learn-opt:disabled {
+  color: var(--faint);
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.opt-icon {
+  font-size: 1.4em;
+  line-height: 1;
+  color: var(--cyan);
+}
+
+.opt-mark {
+  position: absolute;
+  top: 0.1em;
+  right: 0.3em;
+  font-weight: 800;
+}
+
+.learn-opt.is-wrong {
+  border-color: var(--magenta);
+  border-style: dashed;
+}
+
+.learn-opt.is-wrong .opt-mark {
+  color: var(--magenta);
+}
+
+.learn-opt.is-correct {
+  border-color: var(--green);
+  background: rgba(60, 255, 154, 0.14);
+  box-shadow: 0 0 14px rgba(60, 255, 154, 0.35);
+}
+
+.learn-opt.is-correct .opt-mark {
+  color: var(--green);
+}
+
+.learning-guide {
+  width: 100%;
+}
+
+.learning-guide-title {
+  font-size: 0.82em;
+  color: var(--muted);
+}
+
+.guide-dots {
+  display: flex;
+  justify-content: space-around;
+  height: 5em;
+  margin: 0.4em 0 0;
+  padding: 0;
+  list-style: none;
+  background: linear-gradient(to top, rgba(255, 255, 255, 0.06), transparent);
+  border-left: 2px solid var(--line-strong);
+}
+
+.guide-dots li {
+  position: relative;
+  flex: 1 1 0;
+}
+
+.guide-dots .dot {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--h) * (100% - 1.2em));
+  width: 1.1em;
+  height: 1.1em;
+  margin-left: -0.55em;
+  background: var(--green);
+  border-radius: 50%;
+  box-shadow: 0 0 10px rgba(60, 255, 154, 0.7);
+}
+
+.guide-dots .gl {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--h) * (100% - 1.2em) + 1.3em);
+  font: 700 0.75em/1 var(--mono);
+  color: var(--muted);
+  text-align: center;
+}
+
+.learning-feedback {
+  min-height: 3em;
+  font-size: 0.9em;
+  color: var(--text);
+}
+
+.learning-feedback.is-correct {
+  color: var(--green);
+}
+
+.learning-actions .btn {
+  min-width: 0;
+}
+
+@container screen (max-height: 470px) {
+  .learning-panel {
+    gap: 0.5em;
+  }
+  .learning-eyebrow {
+    display: none !important;
+  }
+  .learning-audio,
+  .learning-feedback {
+    min-height: 0;
+  }
+  .guide-dots {
+    height: 3.6em;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .signal-chip.is-playing {
+    box-shadow: none;
+    outline: 2px solid var(--cyan);
+  }
+}

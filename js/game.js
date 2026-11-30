@@ -4,6 +4,8 @@
  * (스프라이트·오디오·저장소·이벤트 콜백을 주입받음) Node에서도 시뮬레이션할 수 있습니다.
  *
  * 상태: 'title' → 'playing' ⇄ 'paused' → 'gameover' → 'playing' | 'title'
+ *       선택 활동을 켠 브라우저에서만: 일반 스테이지 클리어 뒤 'playing' → 'interlude' → 'playing'(다음 스테이지).
+ *       'interlude' 는 모든 전투·타이머가 멈춘 채 사용자의 선택을 기다리는 상태이며 스스로 끝나지 않습니다.
  *
  * 하위 시스템: capture.js(웹 캐리어·네온 웹·포획/구출), bosses.js(5의 배수 스테이지 보스).
  * 듀얼 전투기(this.dual)는 이 파일에서 다룹니다 — 구출로만 얻고, 한쪽이 파괴되면 싱글로 돌아갑니다.
@@ -41,6 +43,7 @@
   const TWIN_SPREAD = 7; // 트윈 샷: 한 기체의 총구 중심에서 좌우 두 발까지의 거리
   const MAX_SUBSTEP = 1 / 60; // 프레임이 길어도 한 번에 이 시간보다 크게 갱신하지 않음
   const MAX_UPDATE = 0.5;
+  const LEARN_GLOW_TIME = 1.4; // 선택 활동에서 정답을 맞혔을 때 엔진이 잠깐 빛나는 시간 (게임 효과 없음)
 
   const COLORS = {
     cyan: '#3cf0ff',
@@ -119,6 +122,7 @@
      * @param {() => number} [opts.random]
      * @param {(type:string, data:any) => void} [opts.onEvent]
      * @param {boolean} [opts.reducedMotion]
+     * @param {boolean} [opts.interlude]  true 면 일반 스테이지 클리어 뒤 선택 활동 화면('interlude')을 연다 (브라우저만 켠다)
      */
     constructor(opts = {}) {
       this.sprites = opts.sprites || null;
@@ -126,6 +130,8 @@
       this.rng = opts.random || Math.random;
       this.onEvent = opts.onEvent || noop;
       this.reducedMotion = !!opts.reducedMotion;
+      this.interludeEnabled = !!opts.interlude;
+      this.interludeSeq = 0;
       // 캔버스가 작게 표시될 때 HUD 글자를 읽을 수 있도록 키우는 배율 (main.js가 화면 크기에 맞춰 설정)
       this.hudScale = 1;
       this.highScores = L.createHighScoreStore(opts.storage || null);
@@ -190,6 +196,11 @@
       this.shake = 0;
       this.warp = 0;
       this.runStartHigh = this.highScore;
+      // 선택 활동(음악 신호 해독): 이번 판 동안만 기억하는 값. 점수·저장소와 무관
+      this.interlude = null;
+      this.resumeState = 'playing';
+      this.learningMemory = { asked: 0, lastKind: null, lastAnswer: null, optOut: false };
+      this.learnGlow = 0;
     }
 
     start() {
@@ -210,15 +221,18 @@
     }
 
     pause() {
-      if (this.state !== 'playing') return false;
+      if (this.state !== 'playing' && this.state !== 'interlude') return false;
       this.highScores.submit(this.score);
+      this.resumeState = this.state;
       this.setState('paused');
       return true;
     }
 
     resume() {
       if (this.state !== 'paused') return false;
-      this.setState('playing');
+      const back = this.resumeState === 'interlude' && this.interlude ? 'interlude' : 'playing';
+      this.resumeState = 'playing';
+      this.setState(back, back === 'interlude' ? this.interludeInfo(true) : undefined);
       return true;
     }
 
@@ -339,6 +353,11 @@
       this.updateStars(dt);
       this.updateParticles(dt);
       if (this.state === 'title') return;
+      if (this.state === 'interlude') {
+        // 전투·타이머·입력은 모두 멈춤. 배경과 잠깐의 엔진 빛만 움직인다
+        if (this.learnGlow > 0) this.learnGlow = Math.max(0, this.learnGlow - dt);
+        return;
+      }
       if (this.state === 'gameover') {
         this.formationTime += dt;
         this.updateEnemies(dt);
@@ -892,8 +911,62 @@
       if (this.levelClearing) {
         this.clearTimer -= dt;
         // 풀려난 기체가 아직 합류 중이면 기다림 (기체를 놓고 다음 스테이지로 넘어가지 않음)
-        if (this.clearTimer <= 0 && !this.capture.captive) this.beginLevel(this.level + 1);
+        if (this.clearTimer <= 0 && !this.capture.captive) this.finishLevelClear();
       }
+    }
+
+    /** 클리어 연출이 끝난 뒤: 선택 활동을 열거나, 곧바로 다음 스테이지로 */
+    finishLevelClear() {
+      if (this.shouldOfferInterlude()) this.openInterlude();
+      else this.beginLevel(this.level + 1);
+    }
+
+    /** 일반 스테이지를 클리어한 직후에만 (보스 클리어 뒤에는 묻지 않음). 이번 판에서 그만 보기를 고르면 열지 않음 */
+    shouldOfferInterlude() {
+      return this.interludeEnabled && !this.stage.boss && !this.interlude && !this.learningMemory.optOut;
+    }
+
+    interludeInfo(resumed) {
+      const it = this.interlude;
+      return { id: it.id, level: it.fromLevel, nextLevel: it.nextLevel, nextIsBoss: it.nextIsBoss, resumed: !!resumed };
+    }
+
+    openInterlude() {
+      const next = this.level + 1;
+      this.interlude = { id: ++this.interludeSeq, fromLevel: this.level, nextLevel: next, nextIsBoss: L.classifyStage(next).boss };
+      this.banner = null;
+      this.enemyBullets = [];
+      this.playerBullets = []; // 얼어 있는 탄이 화면에 남지 않도록 (다음 스테이지 시작 때도 비워짐)
+      this.input.left = this.input.right = this.input.fire = false;
+      this.input.pointerX = null;
+      this.setState('interlude', this.interludeInfo(false));
+    }
+
+    /**
+     * 사용자가 '다음 스테이지'를 눌렀을 때: 보류 중이던 진행을 정확히 한 번만 처리합니다 (두 번째 호출은 false).
+     * 일시정지 중에는 처리하지 않습니다.
+     */
+    continueFromInterlude() {
+      if (this.state !== 'interlude' || !this.interlude) return false;
+      const next = this.interlude.nextLevel;
+      this.interlude = null;
+      this.learnGlow = 0;
+      this.beginLevel(next);
+      this.setState('playing');
+      return true;
+    }
+
+    /** 이번 판에서는 선택 활동 제안을 더 하지 않음 (메모리에만 남고 저장되지 않음) */
+    optOutOfInterludes() {
+      this.learningMemory.optOut = true;
+    }
+
+    /** 활동에서 정답을 맞혔을 때: 엔진이 잠깐 빛나는 연출만 (점수·생명·캡슐·듀얼·화력과 무관) */
+    learningCelebrate() {
+      if (this.state !== 'interlude') return false;
+      this.learnGlow = LEARN_GLOW_TIME;
+      this.rings.push({ x: this.player.x, y: PLAYER_Y + 10, r: 6, life: 0.6, max: 0.6, color: COLORS.green });
+      return true;
     }
 
     /**
@@ -1129,6 +1202,7 @@
     drawPlayer(ctx) {
       const p = this.player;
       if (!p.alive) return;
+      if (this.learnGlow > 0) this.drawLearnGlow(ctx, L.playerPartsX(p.x, this.dual), PLAYER_Y);
       if (p.invuln > 0 && Math.floor(p.invuln * 12) % 2 === 0) return;
       const y = PLAYER_Y;
       const xs = L.playerPartsX(p.x, this.dual);
@@ -1165,6 +1239,24 @@
         ctx.stroke();
         ctx.restore();
       }
+    }
+
+    /** 선택 활동 정답 연출: 엔진 아래 청록·초록 빛무리 (모션 감소 설정에서는 깜박임 없이 고정) */
+    drawLearnGlow(ctx, xs, y) {
+      const k = Math.min(1, this.learnGlow / LEARN_GLOW_TIME);
+      const pulse = this.reducedMotion ? 1 : 0.75 + 0.25 * Math.sin(this.time * 14);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (const x of xs) {
+        const r = 34 + (1 - k) * 10;
+        const g = ctx.createRadialGradient(x, y + 8, 2, x, y + 8, r);
+        g.addColorStop(0, `rgba(60,255,154,${0.55 * k * pulse})`);
+        g.addColorStop(0.5, `rgba(60,240,255,${0.28 * k * pulse})`);
+        g.addColorStop(1, 'rgba(60,240,255,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(x - r, y + 8 - r, r * 2, r * 2);
+      }
+      ctx.restore();
     }
 
     /** 듀얼 전투기의 연결 막대: 두 기체 사이를 청록·자홍 결합 장치로 이음 */

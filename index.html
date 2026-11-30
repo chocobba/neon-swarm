@@ -113,6 +113,40 @@
           </div>
         </section>
 
+        <section class="overlay" id="overlay-learning" role="dialog" aria-labelledby="learning-heading" aria-describedby="learning-desc" hidden>
+          <div class="panel learning-panel">
+            <p class="eyebrow learning-eyebrow">선택 활동 · 점수와 상관없어요</p>
+            <h2 class="overlay-title small" id="learning-heading" tabindex="-1">스테이지 클리어!</h2>
+            <p class="overlay-desc" id="learning-desc"></p>
+
+            <div class="learning-quiz" id="learning-quiz" hidden>
+              <h3 class="learning-subtitle">음악 신호 해독</h3>
+              <p class="learning-prompt" id="learning-prompt"></p>
+              <ol class="signal-chips" id="learning-chips" aria-label="들려줄 소리 순서"></ol>
+              <button id="btn-learning-play" class="btn btn-primary learning-play" type="button">▶ 소리 듣기</button>
+              <p class="learning-audio" id="learning-audio" role="status" aria-live="polite"></p>
+              <div class="learning-audio-actions" id="learning-audio-actions">
+                <button id="btn-learning-enable" class="btn btn-ghost btn-small" type="button" hidden>이번 활동만 소리 켜기</button>
+                <button id="btn-learning-nohear" class="btn btn-ghost btn-small" type="button" hidden>소리가 안 들려요</button>
+                <button id="btn-learning-visual" class="btn btn-ghost btn-small" type="button" hidden>눈으로 연습하기 (듣기 아님)</button>
+              </div>
+              <div class="learning-options" id="learning-options" role="group" aria-label="답 고르기"></div>
+              <div class="learning-guide" id="learning-guide" hidden>
+                <p class="learning-guide-title" id="learning-guide-title"></p>
+                <ol class="guide-dots" id="learning-guide-dots"></ol>
+              </div>
+              <p class="learning-feedback" id="learning-feedback" role="status" aria-live="polite"></p>
+            </div>
+
+            <div class="btn-row learning-actions">
+              <button id="btn-learning-start" class="btn btn-ghost" type="button">♪ 음악 신호 듣기</button>
+              <button id="btn-learning-hint" class="btn btn-ghost" type="button" hidden>힌트</button>
+              <button id="btn-learning-next" class="btn btn-primary" type="button">다음 스테이지</button>
+            </div>
+            <button id="btn-learning-optout" class="learning-optout" type="button">이번 판에는 더 묻지 않기</button>
+          </div>
+        </section>
+
         <section class="overlay" id="overlay-gameover" role="dialog" aria-labelledby="gameover-heading" aria-describedby="gameover-stats" hidden>
           <div class="panel">
             <h2 class="overlay-title danger" id="gameover-heading">게임 오버</h2>
@@ -158,10 +192,12 @@
   <script src="js/logic.js"></script>
   <script src="js/sprites.js"></script>
   <script src="js/music.js"></script>
+  <script src="js/music-learning.js"></script>
   <script src="js/audio.js"></script>
   <script src="js/capture.js"></script>
   <script src="js/bosses.js"></script>
   <script src="js/game.js"></script>
+  <script src="js/music-learning-ui.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>

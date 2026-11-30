@@ -19,6 +19,7 @@ function makeEnv(opts = {}) {
     random: L.makeRng(opts.seed || 1234),
     onEvent: (type, data) => events.push({ type, data }),
     reducedMotion: !!opts.reducedMotion,
+    interlude: !!opts.interlude,
   });
   const ctx = makeStubContext(log);
   return { game, events, audio, storage, ctx, log };

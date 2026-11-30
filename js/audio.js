@@ -139,6 +139,8 @@
       this.onchange = null;
       this.resumeAttempts = 0;
       this.resumeFailures = 0;
+      // 선택 활동 '음악 신호 해독': 활동 중에는 게임 효과음을 멈추고(hold), 같은 컨텍스트·같은 효과음 버스로 짧은 확인 소리만 낸다
+      this.learning = { hold: false, voices: [], override: null };
       this.music = new Music.MusicManager({
         enabled: st.bgmOn !== false,
         volume: typeof st.bgmVolume === 'number' ? st.bgmVolume : 0.2,
@@ -195,6 +197,7 @@
 
     /** 쓸 수 없게 된(closed) 컨텍스트와 그 위에 만든 노드 참조를 버린다 */
     dropContext() {
+      this.learning.voices = [];
       try {
         this.music.detach();
       } catch (e) {
@@ -271,6 +274,7 @@
     }
 
     play(name) {
+      if (this.learning.hold) return;
       if (this.muted || this.sfxVolume <= 0 || !this.ctx || this.ctx.state !== 'running') return;
       const fn = SOUNDS[name];
       if (!fn) return;
@@ -282,6 +286,180 @@
         fn(this);
       } catch (e) {
         /* 오디오 오류가 게임을 멈추게 하지 않음 */
+      }
+    }
+
+    // ───────────────────────── 선택 활동: 음악 신호 해독 ─────────────────────────
+
+    /** 활동 시작: 게임 효과음을 멈춘다 (배경음악은 게임 상태(main.js)가 멈춘다). 설정은 건드리지 않는다 */
+    beginLearning() {
+      this.learning.hold = true;
+    }
+
+    /** 활동 종료: 남은 소리를 끊고, 활동 중 '이번만 소리 켜기'로 바꾼 값을 되돌린다. 저장된 설정은 바뀐 적이 없다 */
+    endLearning() {
+      this.cancelLearningTones();
+      this.restoreLearningOutput();
+      this.learning.hold = false;
+    }
+
+    /** 활동이 소리를 낼 수 있는지 판정하는 데 쓰는 실제 값 */
+    learningAudioState() {
+      return {
+        supported: !!(this.ctx || root.AudioContext || root.webkitAudioContext),
+        ctxState: this.ctx ? this.ctx.state : null,
+        muted: this.muted,
+        sfxVolume: this.sfxVolume,
+      };
+    }
+
+    /** 사용자가 직접 고른 '이번 활동만 소리 켜기': 음소거·효과음 0% 를 임시로 풀고 endLearning() 에서 되돌린다 (저장하지 않음) */
+    enableLearningOutput() {
+      const l = this.learning;
+      if (!l.override) l.override = { prevMuted: this.muted, prevSfx: this.sfxVolume, setMuted: false, setSfx: null };
+      if (this.muted) {
+        this.setMuted(false);
+        l.override.setMuted = true;
+      }
+      if (this.sfxVolume < 0.5) {
+        this.setSfxVolume(0.8);
+        l.override.setSfx = 0.8;
+      }
+    }
+
+    restoreLearningOutput() {
+      const o = this.learning.override;
+      if (!o) return;
+      this.learning.override = null;
+      // 활동 중 사용자가 직접 다시 바꾼 값은 존중한다: 우리가 바꾼 값 그대로일 때만 되돌림
+      if (o.setMuted && !this.muted) this.setMuted(o.prevMuted);
+      if (o.setSfx !== null && this.sfxVolume === o.setSfx) this.setSfxVolume(o.prevSfx);
+    }
+
+    /** 예약해 둔 확인 소리를 모두 즉시 끊는다 (다시 듣기·건너뛰기·일시정지·화면 전환) */
+    cancelLearningTones() {
+      const voices = this.learning.voices;
+      this.learning.voices = [];
+      for (const v of voices) {
+        try {
+          v.osc.onended = null;
+          v.gain.disconnect();
+          v.osc.stop();
+        } catch (e) {
+          /* 이미 끝난 노드 */
+        }
+      }
+    }
+
+    get learningVoiceCount() {
+      return this.learning.voices.length;
+    }
+
+    /** 사용자 제스처 안에서 호출: 컨텍스트가 running 이 될 때까지(또는 시간 초과/거부) 기다린다 */
+    waitRunning(ms) {
+      const ctx = this.ctx;
+      return new Promise((resolve) => {
+        let done = false;
+        let timer = 0;
+        const finish = (v) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve(v);
+        };
+        timer = setTimeout(() => finish(ctx.state === 'running'), ms);
+        this.resumeAttempts++;
+        let p;
+        try {
+          p = ctx.resume();
+        } catch (e) {
+          this.resumeFailures++;
+          finish(false);
+          return;
+        }
+        if (p && typeof p.then === 'function') {
+          p.then(
+            () => finish(ctx.state === 'running'),
+            () => {
+              this.resumeFailures++;
+              finish(false);
+            }
+          );
+        } else {
+          finish(ctx.state === 'running');
+        }
+      });
+    }
+
+    /**
+     * 확인 소리 재생: freqs 를 차례로 부드러운 삼각파로 낸다. 호출은 클릭 같은 사용자 제스처 안에서 동기적으로 시작해야 한다.
+     * 결과: { ok, reason, offsets(각 음 시작, 초), noteSeconds }. 소리를 내지 못하면 ok:false 와 이유
+     * (muted · volume0 · unsupported · blocked · cancelled · error) — 그 경우 아무 노드도 만들지 않는다.
+     * @param {number[]} freqs
+     * @param {{isCurrent?:()=>boolean, noteSeconds?:number, gap?:number, resumeTimeoutMs?:number, vol?:number}} [opts]
+     */
+    async playLearningTones(freqs, opts) {
+      const o = opts || {};
+      const isCurrent = o.isCurrent || (() => true);
+      const fail = (reason) => ({ ok: false, reason });
+      this.cancelLearningTones();
+      if (!Array.isArray(freqs) || freqs.length < 1 || freqs.length > 4 || !freqs.every((f) => Number.isFinite(f) && f >= 200 && f <= 1000)) {
+        return fail('error');
+      }
+      if (!this.ctx && !(root.AudioContext || root.webkitAudioContext)) return fail('unsupported');
+      if (this.muted) return fail('muted');
+      if (this.sfxVolume <= 0) return fail('volume0');
+      this.unlock();
+      if (!this.ctx) return fail('unsupported');
+      if (this.ctx.state !== 'running') {
+        const ok = await this.waitRunning(typeof o.resumeTimeoutMs === 'number' ? o.resumeTimeoutMs : 1500);
+        if (!isCurrent()) return fail('cancelled');
+        if (!ok) return fail('blocked');
+      }
+      // 기다리는 사이 상태가 바뀌었을 수 있으므로 다시 확인 (오래된 요청이 뒤늦게 소리를 내지 않도록)
+      if (!isCurrent()) return fail('cancelled');
+      if (this.muted) return fail('muted');
+      if (this.sfxVolume <= 0) return fail('volume0');
+      if (!this.ctx || this.ctx.state !== 'running' || !this.sfxBus) return fail('blocked');
+      try {
+        const c = this.ctx;
+        const dur = o.noteSeconds || 0.6;
+        const step = dur + (typeof o.gap === 'number' ? o.gap : 0.45);
+        const lead = 0.06;
+        const peak = typeof o.vol === 'number' ? o.vol : 0.2;
+        const offsets = [];
+        freqs.forEach((f, i) => {
+          const start = c.currentTime + lead + i * step;
+          const osc = c.createOscillator();
+          const gain = c.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(f, start);
+          const g = gain.gain;
+          g.setValueAtTime(0.0001, start);
+          g.linearRampToValueAtTime(peak, start + 0.04);
+          g.setValueAtTime(peak, start + dur - 0.1);
+          g.linearRampToValueAtTime(0.0001, start + dur);
+          osc.connect(gain);
+          gain.connect(this.sfxBus);
+          const voice = { osc, gain };
+          osc.onended = () => {
+            const k = this.learning.voices.indexOf(voice);
+            if (k >= 0) this.learning.voices.splice(k, 1);
+            try {
+              gain.disconnect();
+            } catch (e) {
+              /* 무시 */
+            }
+          };
+          osc.start(start);
+          osc.stop(start + dur + 0.03);
+          this.learning.voices.push(voice);
+          offsets.push(lead + i * step);
+        });
+        return { ok: true, reason: 'ok', offsets, noteSeconds: dur };
+      } catch (e) {
+        this.cancelLearningTones();
+        return fail('error');
       }
     }
 
