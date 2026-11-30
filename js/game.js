@@ -37,7 +37,8 @@
   const LEVEL_CLEAR_DELAY = 2.6;
   const DUAL_HIT_INVULN = 1.4; // 듀얼 한쪽이 파괴된 직후의 짧은 무적 (같은 프레임 이중 피격 방지)
   const DUAL_JOIN_INVULN = 0.8;
-  const DUAL_TWIN_COOLDOWN = 0.125; // 듀얼 + 트윈 캡슐: 약 36% 빠른 연사 (탄 차선은 2개 그대로)
+  const MAX_VOLLEYS = 2; // 화면 위에 동시에 떠 있을 수 있는 일제 사격 수 (탄 상한 = 일제 수 × 한 번에 쏘는 발 수)
+  const TWIN_SPREAD = 7; // 트윈 샷: 한 기체의 총구 중심에서 좌우 두 발까지의 거리
   const MAX_SUBSTEP = 1 / 60; // 프레임이 길어도 한 번에 이 시간보다 크게 갱신하지 않음
   const MAX_UPDATE = 0.5;
 
@@ -395,38 +396,48 @@
     }
 
     /**
-     * 발사. 싱글: 기존 그대로(트윈 캡슐이면 두 발·최대 4발).
-     * 듀얼: 두 기체가 각각 한 발씩(좌우 차선 2개, 최대 4발). 듀얼 + 트윈 캡슐이면 연사 간격만 짧아지고(최대 6발)
-     * 차선이 4개로 늘어나지는 않습니다.
+     * 총구 목록. 싱글은 기체 하나, 듀얼은 기체 둘(side 0 왼쪽·1 오른쪽).
+     * 트윈 캡슐이 켜져 있으면 각 기체가 나란한 두 발을 쏩니다: 싱글 2발, 듀얼 4발(기체당 2발).
+     * 반환: [{ x, side }] — 탄 x 좌표는 실제 기체 중심에서 계산하므로 이동 범위 끝에서도 기체 폭 안에 있습니다.
+     */
+    muzzles() {
+      const p = this.player;
+      const twin = this.twinTimer > 0;
+      const out = [];
+      L.playerPartsX(p.x, this.dual).forEach((cx, i) => {
+        const side = this.dual ? i : null;
+        if (twin) {
+          out.push({ x: cx - TWIN_SPREAD, side }, { x: cx + TWIN_SPREAD, side });
+        } else {
+          out.push({ x: cx, side });
+        }
+      });
+      return out;
+    }
+
+    /** 한 번에 나가는 탄 수: 싱글 1 · 싱글+캡슐 2 · 듀얼 2 · 듀얼+캡슐 4 */
+    shotsPerVolley() {
+      return (this.dual ? 2 : 1) * (this.twinTimer > 0 ? 2 : 1);
+    }
+
+    /**
+     * 발사. 연사 간격은 항상 기본값입니다. 한 번의 일제 사격(volley)은 자리가 있을 때만 통째로 나갑니다
+     * (탄 상한 = MAX_VOLLEYS × 일제당 탄 수, 부분 발사 없음).
      */
     firePlayer() {
       const p = this.player;
-      const twin = this.twinTimer > 0;
+      const muzzles = this.muzzles();
+      if (this.playerBullets.length + muzzles.length > MAX_VOLLEYS * muzzles.length) return;
       const y = PLAYER_Y - 14;
-      if (this.dual) {
-        const max = twin ? 6 : 4;
-        if (this.playerBullets.length + 2 > max) return;
-        for (const x of L.playerPartsX(p.x, true)) this.playerBullets.push(this.makeBullet(x, y));
-        this.stats.shots += 2;
-        p.cooldown = twin ? DUAL_TWIN_COOLDOWN : FIRE_COOLDOWN;
-      } else {
-        const need = twin ? 2 : 1;
-        const max = twin ? 4 : 2;
-        if (this.playerBullets.length + need > max) return;
-        if (twin) {
-          this.playerBullets.push(this.makeBullet(p.x - 7, y), this.makeBullet(p.x + 7, y));
-        } else {
-          this.playerBullets.push(this.makeBullet(p.x, y));
-        }
-        this.stats.shots += need;
-        p.cooldown = FIRE_COOLDOWN;
-      }
+      for (const m of muzzles) this.playerBullets.push(this.makeBullet(m.x, y, m.side));
+      this.stats.shots += muzzles.length;
+      p.cooldown = FIRE_COOLDOWN;
       p.muzzle = 0.06;
       this.audio.play('shoot');
     }
 
-    makeBullet(x, y) {
-      return { x, y, w: 4, h: 14, vy: -PLAYER_BULLET_SPEED };
+    makeBullet(x, y, side) {
+      return { x, y, w: 4, h: 14, vy: -PLAYER_BULLET_SPEED, side: side === undefined ? null : side };
     }
 
     respawnPlayer() {
@@ -643,11 +654,11 @@
         this.capsule = null;
         this.twinTimer = TWIN_DURATION;
         this.audio.play('powerup');
-        this.addFloater(p.x, PLAYER_Y - 30, '트윈 샷!', COLORS.green);
+        this.addFloater(p.x, PLAYER_Y - 30, this.dual ? '트윈 샷 ×4!' : '트윈 샷 ×2!', COLORS.green);
         this.emit(
           'announce',
           this.dual
-            ? '트윈 샷 획득! 12초 동안 듀얼 전투기의 연사가 빨라집니다.'
+            ? '트윈 샷 획득! 12초 동안 듀얼 전투기가 한 번에 네 발(기체당 두 발)씩 발사합니다.'
             : '트윈 샷 획득! 12초 동안 두 발씩 발사합니다.'
         );
       }
@@ -814,6 +825,8 @@
       if (!p.alive) return;
       const r = L.playerXRange(true);
       p.x = L.clamp(p.x + (side || 1) * L.DUAL_OFFSET, r.min, r.max);
+      // 합류 전에 먹은 캡슐 효과는 합체와 함께 사라짐: 듀얼 4발은 합체 뒤에 캡슐을 새로 먹어야 얻는다
+      this.twinTimer = 0;
       this.dual = true;
       this.dualPulse = 1.2;
       p.invuln = Math.max(p.invuln, DUAL_JOIN_INVULN);
@@ -1354,7 +1367,7 @@
       if (this.isBossStage) this.bosses.drawHud(ctx, k);
       this.capture.drawHud(ctx, k);
 
-      // 듀얼 전투기 표시 (구출로 얻은 영구 상태) — 트윈 샷 캡슐(12초 제한, 녹색)과 색·위치·글자가 다름
+      // 듀얼 전투기 표시 (구출로 얻은 영구 상태, 한 번에 2발·캡슐이 켜져 있으면 4발) — 트윈 샷 캡슐(12초 제한, 녹색)과 색·위치·글자가 다름
       let stackY = H - 10;
       if (this.dual) {
         const w = 124 * k;
@@ -1366,7 +1379,7 @@
         ctx.textBaseline = 'middle';
         ctx.font = `700 ${11 * k}px ${FONT_UI}`;
         ctx.fillStyle = COLORS.cyan;
-        ctx.fillText('듀얼 전투기', x + 10 * k, y + h / 2);
+        ctx.fillText(`듀얼 ${this.shotsPerVolley()}발`, x + 10 * k, y + h / 2);
         ctx.fillStyle = COLORS.magenta;
         ctx.fillRect(x + w - 26 * k, y + h / 2 - 3, 8 * k, 6);
         ctx.fillStyle = COLORS.cyan;
@@ -1385,9 +1398,9 @@
         ctx.textBaseline = 'middle';
         ctx.font = `700 ${11 * k}px ${FONT_UI}`;
         ctx.fillStyle = COLORS.green;
-        ctx.fillText(this.dual ? '트윈 샷·연사' : '트윈 샷', x + 10 * k, y + h / 2);
-        const bx = x + (this.dual ? 74 : 58) * k;
-        const bw = (this.dual ? 40 : 56) * k;
+        ctx.fillText(`트윈 샷 ×${this.shotsPerVolley()}`, x + 10 * k, y + h / 2);
+        const bx = x + 84 * k;
+        const bw = 30 * k;
         roundRectPath(ctx, bx, y + h / 2 - 3, bw, 6, 3);
         ctx.fillStyle = 'rgba(60, 255, 154, 0.15)';
         ctx.fill();
@@ -1409,7 +1422,8 @@
     RESPAWN_DELAY,
     INVULN_TIME,
     DUAL_HIT_INVULN,
-    DUAL_TWIN_COOLDOWN,
+    MAX_VOLLEYS,
+    TWIN_SPREAD,
     FIRE_COOLDOWN,
   };
 });

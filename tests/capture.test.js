@@ -6,7 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { L, STEP, makeEnv, run, runUntil, settle, getCaptured, shootRescue, dockCaptive, clearEnemyShots, assertSane } = require('./sim-helpers.js');
-const { START_LIVES, DUAL_HIT_INVULN, DUAL_TWIN_COOLDOWN, FIRE_COOLDOWN } = require('../js/game.js');
+const { START_LIVES, DUAL_HIT_INVULN, FIRE_COOLDOWN } = require('../js/game.js');
 
 function capturedEnv(seed, level) {
   const env = makeEnv({ seed });
@@ -471,7 +471,7 @@ test('적 몸통 충돌도 맞은 쪽만 파괴하고 적은 한 번만 격추 �
   assert.equal(game.player.x, 240 - L.DUAL_OFFSET);
 });
 
-test('트윈 캡슐: 싱글은 기존과 동일, 듀얼은 연사만 소폭 빨라지고 차선은 2개로 제한된다', () => {
+test('트윈 캡슐: 싱글은 2발(기존과 동일), 듀얼은 기체당 2발=4발이며 연사 간격은 항상 기본값이다', () => {
   // 싱글 (기존 동작)
   let env = makeEnv({ seed: 22 });
   let game = env.game;
@@ -482,7 +482,7 @@ test('트윈 캡슐: 싱글은 기존과 동일, 듀얼은 연사만 소폭 빨�
   assert.equal(game.playerBullets.length, 2);
   assert.equal(game.player.cooldown, FIRE_COOLDOWN);
   assert.deepEqual(game.playerBullets.map((b) => b.x - game.player.x).sort((a, b) => a - b), [-7, 7]);
-  // 듀얼 + 캡슐
+  // 듀얼 + 캡슐: 네 발, 연사 간격 그대로
   env = dualEnv(22);
   game = env.game;
   game.player.x = 240;
@@ -490,11 +490,10 @@ test('트윈 캡슐: 싱글은 기존과 동일, 듀얼은 연사만 소폭 빨�
   game.playerBullets = [];
   game.player.cooldown = 0;
   game.firePlayer();
-  assert.equal(game.player.cooldown, DUAL_TWIN_COOLDOWN);
-  assert.ok(DUAL_TWIN_COOLDOWN < FIRE_COOLDOWN && DUAL_TWIN_COOLDOWN > FIRE_COOLDOWN * 0.5, 'modest boost');
-  const lanes = new Set(game.playerBullets.map((b) => b.x));
-  assert.equal(lanes.size, 2, 'still two lanes');
-  // 연사해도 화면 위 탄 수 상한(6) 유지
+  assert.equal(game.player.cooldown, FIRE_COOLDOWN);
+  assert.equal(game.playerBullets.length, 4);
+  assert.equal(new Set(game.playerBullets.map((b) => b.x)).size, 4, 'four distinct lanes');
+  // 연사해도 화면 위 탄 수 상한(일제 2회 × 4발 = 8) 유지
   let maxBullets = 0;
   game.input.fire = true;
   run(env, 3, (g) => {
@@ -502,16 +501,15 @@ test('트윈 캡슐: 싱글은 기존과 동일, 듀얼은 연사만 소폭 빨�
     g.twinTimer = 5;
     g.player.invuln = 1;
     maxBullets = Math.max(maxBullets, g.playerBullets.length);
-    assert.ok(new Set(g.playerBullets.map((b) => b.x)).size <= 2 || g.playerBullets.every((b) => Math.abs(b.x - g.player.x) <= L.DUAL_OFFSET + 2 || true));
   });
-  assert.ok(maxBullets <= 6, `bullet cap (${maxBullets})`);
-  // 듀얼 단독은 기본 연사 간격
+  assert.ok(maxBullets > 4 && maxBullets <= 8, `bullet cap (${maxBullets})`);
+  // 듀얼 단독은 두 발
   game.twinTimer = 0;
   game.playerBullets = [];
   game.player.cooldown = 0;
   game.firePlayer();
   assert.equal(game.player.cooldown, FIRE_COOLDOWN);
-  assert.ok(game.playerBullets.length <= 4);
+  assert.equal(game.playerBullets.length, 2);
 });
 
 test('듀얼 상태에서도 트윈 캡슐을 먹을 수 있다 (넓은 기체 폭 기준)', () => {

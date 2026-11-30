@@ -11,8 +11,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** 기본은 로컬 index.html (file://). E2E_BASE_URL(예: 호스팅된 경로)을 주면 같은 시험을 그 주소에서 실행 */
 export function pageUrl(query) {
-  return pathToFileURL(join(root, 'index.html')).href + (query ? '?' + query : '');
+  const base = process.env.E2E_BASE_URL || pathToFileURL(join(root, 'index.html')).href;
+  return base + (query ? (base.includes('?') ? '&' : '?') + query : '');
 }
 
 export function findChrome() {

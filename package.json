@@ -7,7 +7,8 @@
   "scripts": {
     "start": "python3 -m http.server 8000",
     "test": "node --test",
-    "test:e2e": "node tests/e2e-chrome.mjs && node tests/e2e-features.mjs && node tests/e2e-touch-rescue.mjs && node tests/e2e-audio-lifecycle.mjs",
+    "test:e2e": "node tests/e2e-chrome.mjs && node tests/e2e-features.mjs && node tests/e2e-touch-rescue.mjs && node tests/e2e-audio-lifecycle.mjs && node tests/e2e-twin-fire.mjs",
+    "test:e2e:twin": "node tests/e2e-twin-fire.mjs",
     "preview:bgm": "node tests/render-bgm-preview.mjs",
     "check": "node --check js/logic.js && node --check js/sprites.js && node --check js/music.js && node --check js/audio.js && node --check js/capture.js && node --check js/bosses.js && node --check js/game.js && node --check js/main.js"
   }
